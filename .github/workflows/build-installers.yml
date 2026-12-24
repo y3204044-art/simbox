@@ -181,6 +181,4 @@ jobs:
           gh release create "$TAG" artifacts/* \
             -R "${{ github.repository }}" \
             --title "סימבוקס (SimBox) $TAG" \
-            --notes "התקנה פשוטה בקובץ אחד למק ולווינדוס (ללא צורך בהתקנת Node.js!):
-- **ווינדוס:** \`SimBox-Windows-Setup.exe\` — מתקין רגיל בעברית עם אייקון בשולחן העבודה, תפריט התחל והסרה מסודרת.
-- **מק (כל הדגמים — M1/M2/M3/M4 וגם Intel):** \`SimBox-macOS-Universal.dmg\` — קובץ אוניברסלי אחד, גוררים את סימבוקס ל-Applications ומוכן!"
+            --notes "התקנה פשוטה בקובץ אחד למק ולווינדוס (ללא צורך בהתקנת Node.js): קובץ SimBox-Windows-Setup.exe לווינדוס וקובץ SimBox-macOS-Universal.dmg אוניברסלי לכל סוגי המק (M1/M2/M3/M4 וגם Intel)."
