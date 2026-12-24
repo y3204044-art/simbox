@@ -17,7 +17,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelega
             backing: .buffered,
             defer: false
         )
-        window.title = "נטסטיק האב"
+        window.title = "סימבוקס"
         window.minSize = NSSize(width: 900, height: 620)
         window.center()
         window.delegate = self

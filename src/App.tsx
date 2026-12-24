@@ -388,7 +388,7 @@ export function App() {
     <div className="app-shell">
       {/* Material You Navigation Rail */}
       <aside className="nav-rail">
-        <div className="rail-logo" title="נטסטיק האב">
+        <div className="rail-logo" title="סימבוקס">
           <Wifi size={26} />
         </div>
 
@@ -428,7 +428,7 @@ export function App() {
       <div className="app-main">
         <header className="topbar">
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>נטסטיק האב</h1>
+            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>סימבוקס</h1>
             <span className="chip primary ltr">{device.host}</span>
             {status?.operator && (
               <span className="chip success">

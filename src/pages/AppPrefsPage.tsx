@@ -45,7 +45,7 @@ export const AppPrefsPage: React.FC<Props> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `netstick-hub-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `simbox-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
     notify('קובץ הגיבוי של ההודעות ואנשי הקשר הורד בהצלחה');

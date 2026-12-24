@@ -1,7 +1,7 @@
 {
-  "name": "netstick-hub",
-  "version": "1.0.0",
-  "description": "מנהל נטסטיק וראוטר אוניברסלי מעוצב בעברית מלאה (Material You)",
+  "name": "simbox",
+  "version": "1.3.0",
+  "description": "סימבוקס (SimBox) — מנהל נטסטיק, הודעות SMS וספר טלפונים אוניברסלי בעברית מלאה",
   "type": "module",
   "scripts": {
     "dev": "node server/index.js & vite",

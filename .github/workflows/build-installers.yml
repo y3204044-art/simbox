@@ -1,4 +1,4 @@
-name: Build Standalone Installers (macOS & Windows)
+name: Build SimBox Installers (macOS Universal & Windows Setup)
 
 on:
   push:
@@ -39,12 +39,11 @@ jobs:
         with:
           name: web-dist
           path: dist/
-      - name: Build standalone macOS .dmg for BOTH Apple Silicon (arm64) and Intel (x64)
+      - name: Build single Universal macOS .dmg (Apple Silicon + Intel)
         run: |
           set -e
           NODE_VER="v22.14.0"
 
-          # Generate shared rounded Material You .icns once
           mkdir -p packaging/AppIcon.iconset
           swift packaging/macos/make_icon.swift packaging/icon_1024.png
           for s in 16 32 128 256 512; do
@@ -54,42 +53,47 @@ jobs:
           done
           iconutil -c icns packaging/AppIcon.iconset -o packaging/AppIcon.icns
 
-          build_arch() {
-            local ARCH="$1"
-            local TARGET="$2"
-            local NODE_ARCH="$3"
+          curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-darwin-x64.tar.gz" -o /tmp/node-x64.tar.gz
+          curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-darwin-arm64.tar.gz" -o /tmp/node-arm64.tar.gz
+          mkdir -p /tmp/n_x64 /tmp/n_arm64
+          tar -xzf /tmp/node-x64.tar.gz -C /tmp/n_x64
+          tar -xzf /tmp/node-arm64.tar.gz -C /tmp/n_arm64
 
-            local NODE_TAR="node-${NODE_VER}-darwin-${NODE_ARCH}.tar.gz"
-            curl -fsSL "https://nodejs.org/dist/${NODE_VER}/${NODE_TAR}" -o "/tmp/${NODE_TAR}"
-            rm -rf "/tmp/node_extract_${ARCH}"
-            mkdir -p "/tmp/node_extract_${ARCH}"
-            tar -xzf "/tmp/${NODE_TAR}" -C "/tmp/node_extract_${ARCH}"
+          APP="release/SimBox.app"
+          STAGE="packaging/dmg_stage"
+          rm -rf "$APP" "$STAGE"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/runtime" "$STAGE"
 
-            local APP="release/NetstickHub-${ARCH}.app"
-            local STAGE="packaging/dmg_stage_${ARCH}"
-            rm -rf "$APP" "$STAGE"
-            mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/runtime" "$STAGE"
+          cp packaging/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
-            cp packaging/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
-            swiftc -O -target "$TARGET" packaging/macos/main.swift -o "$APP/Contents/MacOS/NetstickHub" -framework Cocoa -framework WebKit
+          swiftc -O -target x86_64-apple-macos12.0 packaging/macos/main.swift -o /tmp/SimBox_x64 -framework Cocoa -framework WebKit
+          swiftc -O -target arm64-apple-macos12.0 packaging/macos/main.swift -o /tmp/SimBox_arm64 -framework Cocoa -framework WebKit
+          lipo -create /tmp/SimBox_x64 /tmp/SimBox_arm64 -output "$APP/Contents/MacOS/SimBox"
 
-            cp "/tmp/node_extract_${ARCH}/node-${NODE_VER}-darwin-${NODE_ARCH}/bin/node" "$APP/Contents/Resources/runtime/node"
-            chmod +x "$APP/Contents/Resources/runtime/node"
-            cp -R dist "$APP/Contents/Resources/dist"
-            cp -R server "$APP/Contents/Resources/server"
-            cp package.json "$APP/Contents/Resources/package.json"
+          lipo -create \
+            "/tmp/n_x64/node-${NODE_VER}-darwin-x64/bin/node" \
+            "/tmp/n_arm64/node-${NODE_VER}-darwin-arm64/bin/node" \
+            -output "$APP/Contents/Resources/runtime/node"
+          chmod +x "$APP/Contents/Resources/runtime/node"
 
-            cat > "$APP/Contents/Info.plist" << 'EOF'
+          file "$APP/Contents/MacOS/SimBox"
+          file "$APP/Contents/Resources/runtime/node"
+
+          cp -R dist "$APP/Contents/Resources/dist"
+          cp -R server "$APP/Contents/Resources/server"
+          cp package.json "$APP/Contents/Resources/package.json"
+
+          cat > "$APP/Contents/Info.plist" << 'EOF'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
           <dict>
-            <key>CFBundleName</key><string>נטסטיק האב</string>
-            <key>CFBundleDisplayName</key><string>נטסטיק האב</string>
-            <key>CFBundleIdentifier</key><string>com.netstickhub.app</string>
-            <key>CFBundleVersion</key><string>1.2.0</string>
-            <key>CFBundleShortVersionString</key><string>1.2.0</string>
-            <key>CFBundleExecutable</key><string>NetstickHub</string>
+            <key>CFBundleName</key><string>סימבוקס</string>
+            <key>CFBundleDisplayName</key><string>סימבוקס</string>
+            <key>CFBundleIdentifier</key><string>com.simbox.app</string>
+            <key>CFBundleVersion</key><string>1.3.0</string>
+            <key>CFBundleShortVersionString</key><string>1.3.0</string>
+            <key>CFBundleExecutable</key><string>SimBox</string>
             <key>CFBundleIconFile</key><string>AppIcon</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>NSHighResolutionCapable</key><true/>
@@ -103,21 +107,17 @@ jobs:
           </plist>
           EOF
 
-            codesign --force --deep --sign - "$APP"
+          codesign --force --deep --sign - "$APP"
 
-            local DMG="release/NetstickHub-macOS-${ARCH}.dmg"
-            cp -R "$APP" "$STAGE/נטסטיק האב.app"
-            ln -s /Applications "$STAGE/Applications"
-            hdiutil create -volname "נטסטיק האב" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
-            ls -lh "$DMG"
-          }
-
-          build_arch "x64" "x86_64-apple-macos12.0" "x64"
-          build_arch "arm64" "arm64-apple-macos12.0" "arm64"
+          DMG="release/SimBox-macOS-Universal.dmg"
+          cp -R "$APP" "$STAGE/סימבוקס.app"
+          ln -s /Applications "$STAGE/Applications"
+          hdiutil create -volname "סימבוקס" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+          ls -lh "$DMG"
       - uses: actions/upload-artifact@v4
         with:
-          name: NetstickHub-macOS-Installers
-          path: release/NetstickHub-macOS-*.dmg
+          name: SimBox-macOS-Universal
+          path: release/SimBox-macOS-Universal.dmg
 
   build-windows:
     needs: build-frontend
@@ -128,7 +128,7 @@ jobs:
         with:
           name: web-dist
           path: dist/
-      - name: Build 100% standalone Windows portable app (.exe + bundled runtime)
+      - name: Build single native Windows Installer (SimBox-Windows-Setup.exe)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -137,7 +137,9 @@ jobs:
           Invoke-WebRequest -Uri "https://nodejs.org/dist/$nodeVer/$nodeZip" -OutFile "$env:TEMP\$nodeZip"
           Expand-Archive -Path "$env:TEMP\$nodeZip" -DestinationPath "$env:TEMP\node_win" -Force
 
-          $outDir = "release\NetstickHub-Windows"
+          & packaging\windows\make_icon.ps1 -OutIco "packaging\windows\AppIcon.ico"
+
+          $outDir = "release\SimBox-Windows"
           New-Item -ItemType Directory -Force -Path "$outDir\runtime" | Out-Null
 
           Copy-Item "$env:TEMP\node_win\node-$nodeVer-win-x64\node.exe" "$outDir\runtime\node.exe"
@@ -146,22 +148,18 @@ jobs:
           Copy-Item "package.json" "$outDir\package.json"
 
           $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          & $csc /target:winexe /optimize+ /out:"$outDir\NetstickHub.exe" /r:System.Windows.Forms.dll packaging\windows\Launcher.cs
+          & $csc /target:winexe /optimize+ /win32icon:packaging\windows\AppIcon.ico /out:"$outDir\SimBox.exe" /r:System.Windows.Forms.dll packaging\windows\Launcher.cs
 
-          @"
-          נטסטיק האב — גרסת ווינדוס עצמאית וניידת (ללא התקנה)
-          =====================================================
-          1. חלץ את כל התיקייה למקום קבוע במחשב.
-          2. לחץ לחיצה כפולה על NetstickHub.exe — עובד מיד בלי צורך ב-Node.js ובלי שום התקנה נוספת!
-          3. ניתן ליצור קיצור דרך של NetstickHub.exe על שולחן העבודה.
-          "@ | Set-Content -Encoding UTF8 "$outDir\קרא אותי.txt"
-
-          Compress-Archive -Path $outDir -DestinationPath "release\NetstickHub-Windows-x64-Standalone.zip" -Force
-          Get-Item "release\NetstickHub-Windows-x64-Standalone.zip" | Select-Object Name, Length
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "packaging\windows\installer.iss"
+          Get-Item "release\SimBox-Windows-Setup.exe" | Select-Object Name, Length
       - uses: actions/upload-artifact@v4
         with:
-          name: NetstickHub-Windows-x64
-          path: release/NetstickHub-Windows-x64-Standalone.zip
+          name: SimBox-Windows-Setup
+          path: release/SimBox-Windows-Setup.exe
 
   publish-release:
     needs: [build-macos, build-windows]
@@ -178,9 +176,11 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           if [[ "$TAG" != v* ]]; then
-            TAG="v1.1.0-$(date +%Y%m%d%H%M)"
+            TAG="v1.3.0-$(date +%Y%m%d%H%M)"
           fi
           gh release create "$TAG" artifacts/* \
             -R "${{ github.repository }}" \
-            --title "נטסטיק האב $TAG" \
-            --notes "גרסה עצמאית וניידת מלאה למק (Apple Silicon ו-Intel) ולווינדוס (x64) — ללא צורך בהתקנת Node.js! כוללת גרף מהירות חי, מד קליטה חזותי, התראות שולחן עבודה, ייבוא אנשי קשר VCF/CSV, ארכיון הודעות אוטומטי, תבניות ושליחה למספר נמענים, צירוף קבצים, איחוד שיחות ותיקון שעון אוטומטי."
+            --title "סימבוקס (SimBox) $TAG" \
+            --notes "התקנה פשוטה בקובץ אחד למק ולווינדוס (ללא צורך בהתקנת Node.js!):
+- **ווינדוס:** \`SimBox-Windows-Setup.exe\` — מתקין רגיל בעברית עם אייקון בשולחן העבודה, תפריט התחל והסרה מסודרת.
+- **מק (כל הדגמים — M1/M2/M3/M4 וגם Intel):** \`SimBox-macOS-Universal.dmg\` — קובץ אוניברסלי אחד, גוררים את סימבוקס ל-Applications ומוכן!"

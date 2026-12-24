@@ -160,7 +160,7 @@ export const ScanAuthScreen: React.FC<Props> = ({
             {scanning ? <Radar size={42} className="spin" /> : <Wifi size={42} />}
           </div>
           <h1 style={{ margin: 0, fontSize: 28, fontWeight: 800, letterSpacing: '-0.02em' }}>
-            נטסטיק האב
+            סימבוקס
           </h1>
           <p style={{ margin: '8px 0 0', fontSize: 15, color: 'var(--md-text-muted)', maxWidth: 460 }}>
             {scanning

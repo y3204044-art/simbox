@@ -5,7 +5,7 @@ using System.Net;
 using System.Threading;
 using System.Windows.Forms;
 
-class NetstickHubLauncher
+class SimBoxLauncher
 {
     [STAThread]
     static void Main()
@@ -18,7 +18,7 @@ class NetstickHubLauncher
 
         if (!File.Exists(serverJs))
         {
-            MessageBox.Show("קובץ השרת server\\index.js לא נמצא בתיקיית התוכנה.", "נטסטיק האב", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show("קובץ השרת server\\index.js לא נמצא בתיקיית התוכנה.", "סימבוקס", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
         }
 
@@ -45,7 +45,7 @@ class NetstickHubLauncher
             }
             catch (Exception ex)
             {
-                MessageBox.Show("לא ניתן להפעיל את שרת נטסטיק האב:\n" + ex.Message, "נטסטיק האב", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show("לא ניתן להפעיל את שרת סימבוקס:\n" + ex.Message, "סימבוקס", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
 
@@ -63,7 +63,7 @@ class NetstickHubLauncher
         {
             string profileDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "NetstickHub", "WebProfile"
+                "SimBox", "WebProfile"
             );
             Directory.CreateDirectory(profileDir);
 
