@@ -1,0 +1,611 @@
+import React, { useMemo, useState, useRef, useEffect } from 'react';
+import {
+  Search,
+  Send,
+  RefreshCw,
+  Trash2,
+  UserPlus,
+  Plus,
+  Copy,
+  MessageSquare,
+  Check,
+  X,
+} from 'lucide-react';
+import type { Contact, SmsMessage } from '../types';
+import {
+  canonicalPhoneKey,
+  dialablePhone,
+  formatDisplayPhone,
+  formatHebrewDateHeading,
+  formatSidebarTimestamp,
+  formatTimeOnly,
+  getDateDayKey,
+  getSmsEpoch,
+} from '../utils/phone';
+
+interface Props {
+  messages: SmsMessage[];
+  contacts: Contact[];
+  loading: boolean;
+  initialPhone?: string | null;
+  onClearInitialPhone?: () => void;
+  onRefresh: () => void;
+  onSend: (address: string, content: string) => Promise<boolean>;
+  onMarkRead: (idents: string[]) => void;
+  onDelete: (box: 'inbox' | 'outbox', idents: string[]) => void;
+  onQuickSaveContact: (phone: string) => void;
+  notify: (msg: string) => void;
+}
+
+function extractOtp(text: string): string | null {
+  const m = String(text || '').match(/\b(\d{4,8})\b/);
+  if (!m) return null;
+  const lower = text.toLowerCase();
+  if (
+    lower.includes('code') ||
+    lower.includes('otp') ||
+    lower.includes('verify') ||
+    text.includes('קוד') ||
+    text.includes('אימות') ||
+    text.includes('סיסמה')
+  ) {
+    return m[1];
+  }
+  return null;
+}
+
+function countSmsSegments(text: string) {
+  const isUnicode = /[^\x00-\x7F]/.test(text);
+  const len = text.length;
+  if (len === 0) return { len: 0, limit: isUnicode ? 70 : 160, parts: 1, isUnicode };
+  const single = isUnicode ? 70 : 160;
+  const multi = isUnicode ? 67 : 153;
+  const parts = len <= single ? 1 : Math.ceil(len / multi);
+  return { len, limit: parts === 1 ? single : parts * multi, parts, isUnicode };
+}
+
+function avatarColor(seed: string) {
+  const palette = ['#4285F4', '#34A853', '#EA4335', '#7B61FF', '#00ACC1', '#FF7043', '#EC407A'];
+  let h = 0;
+  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
+  return palette[h % palette.length];
+}
+
+export const MessagesPage: React.FC<Props> = ({
+  messages,
+  contacts,
+  loading,
+  initialPhone,
+  onClearInitialPhone,
+  onRefresh,
+  onSend,
+  onMarkRead,
+  onDelete,
+  onQuickSaveContact,
+  notify,
+}) => {
+  const [query, setQuery] = useState('');
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+
+  const [newChatOpen, setNewChatOpen] = useState(false);
+  const [newPhone, setNewPhone] = useState('');
+  const [newText, setNewText] = useState('');
+  const bottomRef = useRef<HTMLDivElement>(null);
+
+  const contactMap = useMemo(() => {
+    const map = new Map<string, Contact>();
+    for (const c of contacts) {
+      const k = canonicalPhoneKey(c.phone);
+      if (k) map.set(k, c);
+    }
+    return map;
+  }, [contacts]);
+
+  // Group ALL incoming + outgoing messages under ONE canonical phone key
+  // (+972501234567, 972501234567, 050-123-4567, 0501234567 all merge seamlessly!)
+  const threads = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        dialPhone: string;
+        displayPhone: string;
+        contact?: Contact;
+        messages: SmsMessage[];
+        unreadCount: number;
+        lastMessage: SmsMessage;
+        lastEpoch: number;
+      }
+    >();
+
+    for (const msg of messages) {
+      const key = canonicalPhoneKey(msg.address) || msg.address || 'unknown';
+      const epoch = getSmsEpoch(msg.timestamp);
+      const existing = map.get(key);
+      if (existing) {
+        existing.messages.push(msg);
+        if (msg.unread) existing.unreadCount++;
+        if (epoch >= existing.lastEpoch) {
+          existing.lastMessage = msg;
+          existing.lastEpoch = epoch;
+        }
+      } else {
+        map.set(key, {
+          key,
+          dialPhone: dialablePhone(msg.address),
+          displayPhone: formatDisplayPhone(msg.address),
+          contact: contactMap.get(key),
+          messages: [msg],
+          unreadCount: msg.unread ? 1 : 0,
+          lastMessage: msg,
+          lastEpoch: epoch,
+        });
+      }
+    }
+
+    // If user clicked "שלח הודעה" from Contacts to a number with no messages yet, show empty ready thread
+    if (selectedKey && !map.has(selectedKey)) {
+      const contact = contactMap.get(selectedKey);
+      if (contact || selectedKey !== 'unknown') {
+        map.set(selectedKey, {
+          key: selectedKey,
+          dialPhone: dialablePhone(contact?.phone || selectedKey),
+          displayPhone: formatDisplayPhone(contact?.phone || selectedKey),
+          contact,
+          messages: [],
+          unreadCount: 0,
+          lastMessage: {
+            id: 'empty',
+            ident: 'empty',
+            box: 'outbox',
+            direction: 'out',
+            address: contact?.phone || selectedKey,
+            content: 'שיחה חדשה — כתוב הודעה למטה',
+            timestamp: '',
+            unread: false,
+          },
+          lastEpoch: Date.now(),
+        });
+      }
+    }
+
+    const list = [...map.values()].map((t) => ({
+      ...t,
+      messages: [...t.messages].sort((a, b) => {
+        const diff = getSmsEpoch(a.timestamp) - getSmsEpoch(b.timestamp);
+        if (diff !== 0) return diff;
+        return (a.timestamp || '').localeCompare(b.timestamp || '');
+      }),
+    }));
+
+    list.sort((a, b) => b.lastEpoch - a.lastEpoch);
+
+    const q = query.trim().toLowerCase();
+    if (!q) return list;
+    const qKey = canonicalPhoneKey(q);
+    return list.filter(
+      (t) =>
+        t.key.toLowerCase().includes(q) ||
+        t.displayPhone.toLowerCase().includes(q) ||
+        (qKey && t.key.includes(qKey)) ||
+        (t.contact?.name || '').toLowerCase().includes(q) ||
+        t.messages.some((m) => m.content.toLowerCase().includes(q))
+    );
+  }, [messages, contactMap, query, selectedKey]);
+
+  useEffect(() => {
+    if (initialPhone) {
+      setSelectedKey(canonicalPhoneKey(initialPhone));
+      onClearInitialPhone?.();
+    } else if (!selectedKey && threads.length > 0) {
+      setSelectedKey(threads[0].key);
+    }
+  }, [initialPhone, threads.length]);
+
+  const activeThread = threads.find((t) => t.key === selectedKey) || null;
+
+  useEffect(() => {
+    if (activeThread && activeThread.unreadCount > 0) {
+      const unreadIds = activeThread.messages.filter((m) => m.unread).map((m) => m.ident);
+      if (unreadIds.length > 0) onMarkRead(unreadIds);
+    }
+  }, [selectedKey]);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [activeThread?.messages.length, selectedKey]);
+
+  const seg = countSmsSegments(draft);
+
+  const handleSendCurrent = async () => {
+    if (!activeThread || !draft.trim() || sending) return;
+    setSending(true);
+    const ok = await onSend(activeThread.dialPhone, draft.trim());
+    setSending(false);
+    if (ok) {
+      setDraft('');
+    }
+  };
+
+  const handleSendNew = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPhone.trim() || !newText.trim()) return;
+    setSending(true);
+    const ok = await onSend(dialablePhone(newPhone.trim()), newText.trim());
+    setSending(false);
+    if (ok) {
+      setSelectedKey(canonicalPhoneKey(newPhone));
+      setNewPhone('');
+      setNewText('');
+      setNewChatOpen(false);
+    }
+  };
+
+  const canReplyToActive = Boolean(activeThread && !activeThread.key.startsWith('alpha:'));
+
+  return (
+    <div className="sms-layout animate-in">
+      {/* Conversations list */}
+      <div className="md-card thread-list-panel">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div>
+            <h2 style={{ margin: 0, fontSize: 19, fontWeight: 800 }}>הודעות</h2>
+            <span style={{ fontSize: 12.5, color: 'var(--md-text-muted)' }}>
+              {threads.length} שיחות מאוחדות · {messages.length} הודעות סה״כ
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button className="icon-btn" onClick={onRefresh} disabled={loading} title="רענן הודעות">
+              <RefreshCw size={18} className={loading ? 'spin' : ''} />
+            </button>
+            <button className="icon-btn primary" onClick={() => setNewChatOpen(true)} title="הודעה חדשה">
+              <Plus size={20} />
+            </button>
+          </div>
+        </div>
+
+        <div style={{ position: 'relative' }}>
+          <Search
+            size={16}
+            style={{
+              position: 'absolute',
+              right: 14,
+              top: '50%',
+              transform: 'translateY(-50%)',
+              color: 'var(--md-text-muted)',
+            }}
+          />
+          <input
+            className="md-input"
+            style={{ paddingRight: 40, height: 42 }}
+            placeholder="חיפוש שם, מספר או תוכן..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+
+        <div className="thread-scroll">
+          {threads.length === 0 ? (
+            <div style={{ textAlign: 'center', padding: 30, color: 'var(--md-text-muted)', fontSize: 14 }}>
+              {loading ? 'טוען את כל ההיסטוריה מהנטסטיק...' : 'אין הודעות להצגה כרגע'}
+            </div>
+          ) : (
+            threads.map((t) => {
+              const active = t.key === selectedKey;
+              const title = t.contact?.name || t.displayPhone;
+              const initial = (t.contact?.name || t.displayPhone || '#').slice(0, 1).toUpperCase();
+              return (
+                <button
+                  key={t.key}
+                  className={`thread-item ${active ? 'active' : ''}`}
+                  onClick={() => setSelectedKey(t.key)}
+                >
+                  <div className="avatar" style={{ background: t.contact?.color || avatarColor(t.key) }}>
+                    {initial}
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <span
+                        className={!t.contact ? 'ltr' : ''}
+                        style={{ fontWeight: 700, fontSize: 14.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                      >
+                        {title}
+                      </span>
+                      <span style={{ fontSize: 11, opacity: 0.72, flexShrink: 0 }} className="ltr">
+                        {formatSidebarTimestamp(t.lastMessage.timestamp)}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginTop: 3 }}>
+                      <span
+                        style={{
+                          fontSize: 12.5,
+                          opacity: active ? 0.9 : 0.7,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {t.messages.length > 0 && t.lastMessage.direction === 'out' ? 'אתה: ' : ''}
+                        {t.lastMessage.content}
+                      </span>
+                      {t.unreadCount > 0 && (
+                        <span
+                          style={{
+                            minWidth: 20,
+                            height: 20,
+                            padding: '0 6px',
+                            borderRadius: 999,
+                            background: 'var(--md-primary)',
+                            color: '#fff',
+                            fontSize: 11,
+                            fontWeight: 700,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          {t.unreadCount}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      {/* Chat view */}
+      <div className="md-card chat-panel">
+        {activeThread ? (
+          <>
+            <div className="chat-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <div
+                  className="avatar"
+                  style={{ background: activeThread.contact?.color || avatarColor(activeThread.key) }}
+                >
+                  {(activeThread.contact?.name || activeThread.displayPhone).slice(0, 1).toUpperCase()}
+                </div>
+                <div>
+                  <div style={{ fontWeight: 800, fontSize: 16 }}>
+                    {activeThread.contact?.name || <span className="ltr">{activeThread.displayPhone}</span>}
+                  </div>
+                  <div style={{ fontSize: 12.5, color: 'var(--md-text-muted)', display: 'flex', gap: 6, alignItems: 'center' }}>
+                    <span className="ltr">{activeThread.displayPhone}</span>
+                    <span>·</span>
+                    <span>{activeThread.messages.length} הודעות בשיחה</span>
+                    {activeThread.contact?.tag && (
+                      <>
+                        <span>·</span>
+                        <span>{activeThread.contact.tag}</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                {!activeThread.contact && (
+                  <button
+                    className="pill-btn soft"
+                    onClick={() => onQuickSaveContact(activeThread.dialPhone)}
+                  >
+                    <UserPlus size={16} />
+                    <span>שמור איש קשר</span>
+                  </button>
+                )}
+                <button
+                  className="icon-btn"
+                  onClick={() => {
+                    navigator.clipboard.writeText(activeThread.dialPhone);
+                    notify('המספר הועתק');
+                  }}
+                  title="העתק מספר"
+                >
+                  <Copy size={17} />
+                </button>
+              </div>
+            </div>
+
+            <div className="chat-body">
+              {activeThread.messages.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: 40, color: 'var(--md-text-muted)', fontSize: 14 }}>
+                  עדיין אין הודעות בשיחה הזו — כתוב הודעה למטה כדי להתחיל להתכתב
+                </div>
+              ) : (
+                activeThread.messages.map((m, idx) => {
+                  const prev = idx > 0 ? activeThread.messages[idx - 1] : null;
+                  const showDateDivider =
+                    !prev || getDateDayKey(prev.timestamp) !== getDateDayKey(m.timestamp);
+                  const otp = m.direction === 'in' ? extractOtp(m.content) : null;
+
+                  return (
+                    <React.Fragment key={`${m.box}-${m.ident}`}>
+                      {showDateDivider && (
+                        <div
+                          style={{
+                            alignSelf: 'center',
+                            margin: '8px 0 4px',
+                            padding: '5px 14px',
+                            borderRadius: 999,
+                            background: 'var(--md-surface-tonal)',
+                            color: 'var(--md-text-muted)',
+                            fontSize: 12,
+                            fontWeight: 700,
+                            border: '1px solid var(--md-outline)',
+                          }}
+                        >
+                          {formatHebrewDateHeading(m.timestamp)}
+                        </div>
+                      )}
+
+                      <div className={`bubble-row ${m.direction}`}>
+                        <div className="bubble">{m.content}</div>
+                        {otp && (
+                          <button
+                            className="otp-pill"
+                            onClick={() => {
+                              navigator.clipboard.writeText(otp);
+                              notify(`קוד האימות ${otp} הועתק!`);
+                            }}
+                          >
+                            <Copy size={13} />
+                            <span>העתק קוד {otp}</span>
+                          </button>
+                        )}
+                        <div
+                          title={m.timestamp}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            marginTop: 4,
+                            fontSize: 11,
+                            color: 'var(--md-text-muted)',
+                          }}
+                        >
+                          <span className="ltr">{formatTimeOnly(m.timestamp)}</span>
+                          {m.direction === 'out' && <Check size={12} />}
+                          <button
+                            title="מחק הודעה מהנטסטיק"
+                            onClick={() => {
+                              if (confirm('למחוק את ההודעה הזו מהנטסטיק?')) {
+                                onDelete(m.box, [m.ident]);
+                              }
+                            }}
+                            style={{ opacity: 0.6, padding: 2 }}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    </React.Fragment>
+                  );
+                })
+              )}
+              <div ref={bottomRef} />
+            </div>
+
+            {canReplyToActive ? (
+              <div className="chat-composer">
+                <div style={{ flex: 1 }}>
+                  <textarea
+                    className="md-textarea"
+                    rows={2}
+                    placeholder="כתוב הודעת SMS בעברית או באנגלית..."
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        handleSendCurrent();
+                      }
+                    }}
+                  />
+                  <div style={{ fontSize: 11.5, color: 'var(--md-text-muted)', marginTop: 4, paddingRight: 8 }}>
+                    {seg.len}/{seg.limit} תווים · {seg.parts} הודעות · {seg.isUnicode ? 'עברית / Unicode' : 'אנגלית / GSM-7'}
+                  </div>
+                </div>
+                <button
+                  className="icon-btn primary"
+                  style={{ width: 52, height: 52 }}
+                  onClick={handleSendCurrent}
+                  disabled={sending || !draft.trim()}
+                  title="שלח הודעה"
+                >
+                  <Send size={20} />
+                </button>
+              </div>
+            ) : (
+              <div
+                style={{
+                  padding: '12px 20px',
+                  borderTop: '1px solid var(--md-outline)',
+                  textAlign: 'center',
+                  fontSize: 13,
+                  color: 'var(--md-text-muted)',
+                  background: 'var(--md-surface-tonal)',
+                }}
+              >
+                שולח אוטומטי (שם מערכת ללא מספר טלפון) — לא ניתן להשיב להודעה זו
+              </div>
+            )}
+          </>
+        ) : (
+          <div
+            style={{
+              flex: 1,
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 12,
+              color: 'var(--md-text-muted)',
+            }}
+          >
+            <div className="stat-icon" style={{ width: 68, height: 68, background: 'var(--md-primary-container)', color: 'var(--md-primary)' }}>
+              <MessageSquare size={30} />
+            </div>
+            <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--md-text)' }}>בחר שיחה או התחל הודעה חדשה</div>
+            <button className="pill-btn primary" onClick={() => setNewChatOpen(true)}>
+              <Plus size={18} />
+              <span>הודעה חדשה</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* New SMS Modal */}
+      {newChatOpen && (
+        <div className="modal-backdrop" onClick={() => setNewChatOpen(false)}>
+          <form className="modal-card" onClick={(e) => e.stopPropagation()} onSubmit={handleSendNew}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+              <h3 style={{ margin: 0, fontSize: 19, fontWeight: 800 }}>שליחת הודעה חדשה</h3>
+              <button type="button" className="icon-btn" onClick={() => setNewChatOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div>
+                <label style={{ fontSize: 13, fontWeight: 600, display: 'block', marginBottom: 6 }}>מספר טלפון או בחר איש קשר</label>
+                <input
+                  className="md-input ltr"
+                  list="contacts-datalist"
+                  placeholder="0501234567 או +972501234567"
+                  value={newPhone}
+                  onChange={(e) => setNewPhone(e.target.value)}
+                  required
+                />
+                <datalist id="contacts-datalist">
+                  {contacts.map((c) => (
+                    <option key={c.id} value={c.phone}>
+                      {c.name}
+                    </option>
+                  ))}
+                </datalist>
+              </div>
+              <div>
+                <label style={{ fontSize: 13, fontWeight: 600, display: 'block', marginBottom: 6 }}>תוכן ההודעה</label>
+                <textarea
+                  className="md-textarea"
+                  rows={4}
+                  placeholder="כתוב כאן את ההודעה..."
+                  value={newText}
+                  onChange={(e) => setNewText(e.target.value)}
+                  required
+                />
+              </div>
+              <button className="pill-btn primary lg" type="submit" disabled={sending}>
+                <Send size={18} />
+                <span>{sending ? 'שולח...' : 'שלח עכשיו'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

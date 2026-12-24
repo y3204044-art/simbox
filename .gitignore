@@ -1,0 +1,10 @@
+node_modules/
+dist/
+release/
+packaging/dmg_stage/
+packaging/win_stage/
+packaging/AppIcon.iconset/
+packaging/icon_1024.png
+.DS_Store
+*.log
+.env*
