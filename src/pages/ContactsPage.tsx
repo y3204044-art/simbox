@@ -7,16 +7,20 @@ import {
   Pencil,
   Trash2,
   X,
+  Upload,
 } from 'lucide-react';
 import type { Contact } from '../types';
+import { parseContactFile } from '../utils/vcard';
 
 interface Props {
   contacts: Contact[];
   prefillPhone?: string | null;
   onClearPrefill?: () => void;
   onSave: (contact: Partial<Contact>) => Promise<void>;
+  onImport: (contacts: Array<{ name: string; phone: string; tag?: string }>) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onStartChat: (phone: string) => void;
+  notify: (msg: string) => void;
 }
 
 export const ContactsPage: React.FC<Props> = ({
@@ -24,9 +28,25 @@ export const ContactsPage: React.FC<Props> = ({
   prefillPhone,
   onClearPrefill,
   onSave,
+  onImport,
   onDelete,
   onStartChat,
+  notify,
 }) => {
+  const importRef = React.useRef<HTMLInputElement>(null);
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const text = await file.text();
+    const parsed = parseContactFile(file.name, text);
+    if (parsed.length === 0) {
+      notify('לא נמצאו אנשי קשר תקינים בקובץ שנבחר');
+      return;
+    }
+    await onImport(parsed);
+  };
   const [query, setQuery] = useState('');
   const [modalOpen, setModalOpen] = useState(Boolean(prefillPhone));
   const [editing, setEditing] = useState<Partial<Contact>>({
@@ -78,8 +98,15 @@ export const ContactsPage: React.FC<Props> = ({
             נשמר מקומית במחשב שלך ומזוהה אוטומטית בתוך כל שיחות ה-SMS
           </p>
         </div>
-        <div style={{ display: 'flex', gap: 10 }}>
-          <div style={{ position: 'relative', width: 240 }}>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <input
+            ref={importRef}
+            type="file"
+            accept=".vcf,.csv,text/vcard,text/csv"
+            style={{ display: 'none' }}
+            onChange={handleImportFile}
+          />
+          <div style={{ position: 'relative', width: 220 }}>
             <Search size={16} style={{ position: 'absolute', right: 14, top: '50%', transform: 'translateY(-50%)', color: 'var(--md-text-muted)' }} />
             <input
               className="md-input"
@@ -89,6 +116,10 @@ export const ContactsPage: React.FC<Props> = ({
               onChange={(e) => setQuery(e.target.value)}
             />
           </div>
+          <button className="pill-btn soft" onClick={() => importRef.current?.click()} title="ייבוא מ-Google Contacts, אייפון או אנדרואיד">
+            <Upload size={17} />
+            <span>ייבוא VCF / CSV</span>
+          </button>
           <button className="pill-btn primary" onClick={openAdd}>
             <UserPlus size={18} />
             <span>איש קשר חדש</span>

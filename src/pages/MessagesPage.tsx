@@ -12,9 +12,11 @@ import {
   X,
   Paperclip,
   Loader2,
+  Sparkles,
+  Archive,
 } from 'lucide-react';
 import { api } from '../api';
-import type { Contact, SmsMessage } from '../types';
+import type { Contact, SmsMessage, SmsTemplate } from '../types';
 import {
   canonicalPhoneKey,
   dialablePhone,
@@ -29,13 +31,15 @@ import {
 interface Props {
   messages: SmsMessage[];
   contacts: Contact[];
+  templates: SmsTemplate[];
   loading: boolean;
   initialPhone?: string | null;
   onClearInitialPhone?: () => void;
   onRefresh: () => void;
   onSend: (address: string, content: string) => Promise<boolean>;
   onMarkRead: (idents: string[]) => void;
-  onDelete: (box: 'inbox' | 'outbox', idents: string[]) => void;
+  onDelete: (box: 'inbox' | 'outbox', idents: string[], alsoArchive?: boolean) => void;
+  onSaveTemplates: (templates: SmsTemplate[]) => Promise<void>;
   onQuickSaveContact: (phone: string) => void;
   notify: (msg: string) => void;
 }
@@ -97,6 +101,7 @@ function renderMessageWithLinks(text: string) {
 export const MessagesPage: React.FC<Props> = ({
   messages,
   contacts,
+  templates,
   loading,
   initialPhone,
   onClearInitialPhone,
@@ -104,6 +109,7 @@ export const MessagesPage: React.FC<Props> = ({
   onSend,
   onMarkRead,
   onDelete,
+  onSaveTemplates,
   onQuickSaveContact,
   notify,
 }) => {
@@ -111,9 +117,13 @@ export const MessagesPage: React.FC<Props> = ({
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [showTemplates, setShowTemplates] = useState(false);
+  const [newTplTitle, setNewTplTitle] = useState('');
+  const [newTplText, setNewTplText] = useState('');
 
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [newPhone, setNewPhone] = useState('');
+  const [selectedRecipients, setSelectedRecipients] = useState<string[]>([]);
   const [newText, setNewText] = useState('');
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -305,16 +315,41 @@ export const MessagesPage: React.FC<Props> = ({
 
   const handleSendNew = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newPhone.trim() || !newText.trim()) return;
+    const manualList = newPhone
+      .split(/[,;\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const recipients = [...new Set([...selectedRecipients, ...manualList].map(dialablePhone))].filter(Boolean);
+    if (recipients.length === 0 || !newText.trim()) return;
+
     setSending(true);
-    const ok = await onSend(dialablePhone(newPhone.trim()), newText.trim());
+    let sentOk = 0;
+    for (const r of recipients) {
+      const ok = await onSend(r, newText.trim());
+      if (ok) sentOk++;
+    }
     setSending(false);
-    if (ok) {
-      setSelectedKey(canonicalPhoneKey(newPhone));
+    if (sentOk > 0) {
+      if (recipients.length > 1) {
+        notify(`נשלח בהצלחה ל-${sentOk} מתוך ${recipients.length} נמענים!`);
+      }
+      setSelectedKey(canonicalPhoneKey(recipients[0]));
       setNewPhone('');
+      setSelectedRecipients([]);
       setNewText('');
       setNewChatOpen(false);
     }
+  };
+
+  const handleAddTemplate = async () => {
+    if (!newTplTitle.trim() || !newTplText.trim()) return;
+    const next = [
+      ...templates,
+      { id: `tpl_${Date.now()}`, title: newTplTitle.trim(), text: newTplText.trim() },
+    ];
+    await onSaveTemplates(next);
+    setNewTplTitle('');
+    setNewTplText('');
   };
 
   const canReplyToActive = Boolean(activeThread && !activeThread.key.startsWith('alpha:'));
@@ -542,12 +577,24 @@ export const MessagesPage: React.FC<Props> = ({
                           }}
                         >
                           <span className="ltr">{formatTimeOnly(m.timestamp)}</span>
+                          {m.archivedOnly && (
+                            <span
+                              title="נשמר בארכיון המקומי לאחר שנמחק מהנטסטיק"
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: 3, opacity: 0.8 }}
+                            >
+                              <Archive size={11} />
+                              <span>ארכיון</span>
+                            </span>
+                          )}
                           {m.direction === 'out' && <Check size={12} />}
                           <button
-                            title="מחק הודעה מהנטסטיק"
+                            title={m.archivedOnly ? 'מחק מהארכיון המקומי' : 'מחק הודעה מהנטסטיק'}
                             onClick={() => {
-                              if (confirm('למחוק את ההודעה הזו מהנטסטיק?')) {
-                                onDelete(m.box, [m.ident]);
+                              const msgPrompt = m.archivedOnly
+                                ? 'למחוק את ההודעה הזו לצמיתות מהארכיון המקומי?'
+                                : 'למחוק את ההודעה מהנטסטיק? (עותק נשמר בארכיון המקומי)';
+                              if (confirm(msgPrompt)) {
+                                onDelete(m.box, [m.archivedOnly ? m.id : m.ident], Boolean(m.archivedOnly));
                               }
                             }}
                             style={{ opacity: 0.6, padding: 2 }}
@@ -564,24 +611,91 @@ export const MessagesPage: React.FC<Props> = ({
             </div>
 
             {canReplyToActive ? (
-              <div className="chat-composer">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  style={{ display: 'none' }}
-                  onChange={handleFilePick}
-                />
-                <button
-                  type="button"
-                  className="icon-btn"
-                  style={{ width: 48, height: 48 }}
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={uploading || sending}
-                  title="צרף תמונה או קובץ (יוצר קישור קצר להודעת SMS)"
-                >
-                  {uploading ? <Loader2 size={20} className="spin" /> : <Paperclip size={20} />}
-                </button>
-                <div style={{ flex: 1 }}>
+              <div>
+                {showTemplates && (
+                  <div
+                    style={{
+                      padding: '10px 16px',
+                      borderTop: '1px solid var(--md-outline)',
+                      background: 'var(--md-surface-tonal)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      {templates.map((tpl) => (
+                        <div key={tpl.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                          <button
+                            type="button"
+                            className="chip primary"
+                            style={{ cursor: 'pointer', padding: '6px 12px' }}
+                            onClick={() => {
+                              setDraft((prev) => (prev.trim() ? `${prev.trim()} ${tpl.text}` : tpl.text));
+                              setShowTemplates(false);
+                            }}
+                          >
+                            {tpl.title}
+                          </button>
+                          <button
+                            type="button"
+                            title="מחק תבנית"
+                            style={{ opacity: 0.5, padding: 2 }}
+                            onClick={() => onSaveTemplates(templates.filter((t) => t.id !== tpl.id))}
+                          >
+                            <X size={12} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <input
+                        className="md-input"
+                        style={{ height: 34, width: 130, fontSize: 12.5, background: 'var(--md-surface)' }}
+                        placeholder="כותרת תבנית..."
+                        value={newTplTitle}
+                        onChange={(e) => setNewTplTitle(e.target.value)}
+                      />
+                      <input
+                        className="md-input"
+                        style={{ height: 34, flex: 1, fontSize: 12.5, background: 'var(--md-surface)' }}
+                        placeholder="טקסט תבנית מהירה..."
+                        value={newTplText}
+                        onChange={(e) => setNewTplText(e.target.value)}
+                      />
+                      <button type="button" className="pill-btn soft" style={{ height: 34, padding: '0 12px', fontSize: 12.5 }} onClick={handleAddTemplate}>
+                        הוסף
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <div className="chat-composer">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    style={{ display: 'none' }}
+                    onChange={handleFilePick}
+                  />
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ width: 46, height: 46 }}
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={uploading || sending}
+                    title="צרף תמונה או קובץ (יוצר קישור קצר להודעת SMS)"
+                  >
+                    {uploading ? <Loader2 size={19} className="spin" /> : <Paperclip size={19} />}
+                  </button>
+                  <button
+                    type="button"
+                    className={`icon-btn ${showTemplates ? 'primary' : ''}`}
+                    style={{ width: 46, height: 46 }}
+                    onClick={() => setShowTemplates((v) => !v)}
+                    title="תבניות הודעה מהירות"
+                  >
+                    <Sparkles size={19} />
+                  </button>
+                  <div style={{ flex: 1 }}>
                   <textarea
                     className="md-textarea"
                     rows={2}
@@ -599,15 +713,16 @@ export const MessagesPage: React.FC<Props> = ({
                     {seg.len}/{seg.limit} תווים · {seg.parts} הודעות · {seg.isUnicode ? 'עברית / Unicode' : 'אנגלית / GSM-7'}
                   </div>
                 </div>
-                <button
-                  className="icon-btn primary"
-                  style={{ width: 52, height: 52 }}
-                  onClick={handleSendCurrent}
-                  disabled={sending || !draft.trim()}
-                  title="שלח הודעה"
-                >
-                  <Send size={20} />
-                </button>
+                  <button
+                    className="icon-btn primary"
+                    style={{ width: 52, height: 52 }}
+                    onClick={handleSendCurrent}
+                    disabled={sending || !draft.trim()}
+                    title="שלח הודעה"
+                  >
+                    <Send size={20} />
+                  </button>
+                </div>
               </div>
             ) : (
               <div
@@ -660,14 +775,16 @@ export const MessagesPage: React.FC<Props> = ({
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div>
-                <label style={{ fontSize: 13, fontWeight: 600, display: 'block', marginBottom: 6 }}>מספר טלפון או בחר איש קשר</label>
+                <label style={{ fontSize: 13, fontWeight: 600, display: 'block', marginBottom: 6 }}>
+                  מספר טלפון (ניתן להפריד בפסיק לשליחה למספר נמענים)
+                </label>
                 <input
                   className="md-input ltr"
                   list="contacts-datalist"
-                  placeholder="0501234567 או +972501234567"
+                  placeholder="0501234567 או 0501234567, 0529876543"
                   value={newPhone}
                   onChange={(e) => setNewPhone(e.target.value)}
-                  required
+                  required={selectedRecipients.length === 0}
                 />
                 <datalist id="contacts-datalist">
                   {contacts.map((c) => (
@@ -676,6 +793,29 @@ export const MessagesPage: React.FC<Props> = ({
                     </option>
                   ))}
                 </datalist>
+                {contacts.length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8, maxHeight: 82, overflowY: 'auto' }}>
+                    {contacts.slice(0, 12).map((c) => {
+                      const picked = selectedRecipients.includes(c.phone);
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          className={`chip ${picked ? 'primary' : ''}`}
+                          style={{ cursor: 'pointer' }}
+                          onClick={() =>
+                            setSelectedRecipients((prev) =>
+                              picked ? prev.filter((p) => p !== c.phone) : [...prev, c.phone]
+                            )
+                          }
+                        >
+                          {picked ? '✓ ' : '+ '}
+                          {c.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
               <div>
                 <label style={{ fontSize: 13, fontWeight: 600, display: 'block', marginBottom: 6 }}>תוכן ההודעה</label>

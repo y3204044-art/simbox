@@ -142,6 +142,23 @@ export const AppPrefsPage: React.FC<Props> = ({
             value={settings.autoScanOnLaunch}
             onToggle={() => onUpdate({ autoScanOnLaunch: !settings.autoScanOnLaunch })}
           />
+          <ToggleRow
+            label="התראות שולחן עבודה וצליל על SMS חדש"
+            desc="מתריע מיד כשהודעה חדשה מתקבלת ברקע"
+            value={settings.desktopNotifications}
+            onToggle={() => {
+              if (!settings.desktopNotifications && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+                Notification.requestPermission().catch(() => {});
+              }
+              onUpdate({ desktopNotifications: !settings.desktopNotifications });
+            }}
+          />
+          <ToggleRow
+            label="ארכיון מקומי אוטומטי להודעות"
+            desc="שומר במחשב עותק של כל הודעה גם אם תמחק אותה מהנטסטיק"
+            value={settings.autoArchiveSms !== false}
+            onToggle={() => onUpdate({ autoArchiveSms: settings.autoArchiveSms === false })}
+          />
         </div>
 
         {/* Backup & Connection */}

@@ -10,14 +10,17 @@ import {
   Moon,
   LogOut,
   Signal,
+  ArrowDown,
+  ArrowUp,
 } from 'lucide-react';
 import { api } from './api';
 import { ScanAuthScreen } from './pages/ScanAuthScreen';
 import { MessagesPage } from './pages/MessagesPage';
 import { ContactsPage } from './pages/ContactsPage';
-import { StatusPage } from './pages/StatusPage';
+import { StatusPage, formatSpeed } from './pages/StatusPage';
 import { DeviceSettingsPage } from './pages/DeviceSettingsPage';
 import { AppPrefsPage } from './pages/AppPrefsPage';
+import { canonicalPhoneKey } from './utils/phone';
 import type {
   AppSettings,
   Contact,
@@ -26,15 +29,39 @@ import type {
   NavTab,
   SecurityMeta,
   SmsMessage,
+  SmsTemplate,
+  SpeedPoint,
 } from './types';
+
+function playSoftChime() {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(660, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.14);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.26);
+  } catch {
+    // ignore audio block
+  }
+}
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'light',
   accent: 'blue',
   requireSystemAuth: false,
   autoScanOnLaunch: true,
-  autoRefreshSeconds: 20,
+  autoRefreshSeconds: 25,
   desktopNotifications: true,
+  autoArchiveSms: true,
 };
 
 export function App() {
@@ -46,6 +73,7 @@ export function App() {
   });
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [contacts, setContacts] = useState<Contact[]>([]);
+  const [templates, setTemplates] = useState<SmsTemplate[]>([]);
 
   const [device, setDevice] = useState<DeviceInfo | null>(null);
   const [tab, setTab] = useState<NavTab>('messages');
@@ -56,6 +84,8 @@ export function App() {
 
   const [status, setStatus] = useState<DeviceStatusSummary | null>(null);
   const [statusLoading, setStatusLoading] = useState(false);
+  const [speedHistory, setSpeedHistory] = useState<SpeedPoint[]>([]);
+  const [liveMonitor, setLiveMonitor] = useState(true);
 
   const [chatTargetPhone, setChatTargetPhone] = useState<string | null>(null);
   const [contactPrefillPhone, setContactPrefillPhone] = useState<string | null>(null);
@@ -65,6 +95,8 @@ export function App() {
   const statusInFlightRef = useRef(false);
   const lastCountsRef = useRef<{ inbox: number; outbox: number; unread: number } | null>(null);
   const lastFingerprintRef = useRef('');
+  const knownInboxIdsRef = useRef<Set<string>>(new Set());
+  const prevTrafficRef = useRef<{ rx: number; tx: number; at: number } | null>(null);
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -83,6 +115,7 @@ export function App() {
         setSecurity(res.security);
         setSettings(res.settings);
         setContacts(res.contacts);
+        setTemplates(res.templates || []);
       }
       setBooted(true);
     })();
@@ -117,6 +150,31 @@ export function App() {
           unread: res.unreadCount || 0,
         };
         setUnreadCount(res.unreadCount || 0);
+
+        // Notify desktop + soft chime for genuinely new incoming SMS after initial sync
+        if (knownInboxIdsRef.current.size > 0 && settings.desktopNotifications) {
+          const freshIncoming = res.messages.filter(
+            (m) => m.box === 'inbox' && !m.archivedOnly && !knownInboxIdsRef.current.has(m.ident)
+          );
+          if (freshIncoming.length > 0) {
+            const latestNew = freshIncoming[0];
+            const senderContact = contacts.find(
+              (c) => canonicalPhoneKey(c.phone) === canonicalPhoneKey(latestNew.address)
+            );
+            const senderName = senderContact?.name || latestNew.address;
+            playSoftChime();
+            notify(`הודעה חדשה מ-${senderName}`);
+            if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+              new Notification(`הודעה חדשה מ-${senderName}`, {
+                body: latestNew.content.slice(0, 120),
+              });
+            }
+          }
+        }
+        for (const m of res.messages) {
+          if (m.box === 'inbox' && !m.archivedOnly) knownInboxIdsRef.current.add(m.ident);
+        }
+
         setMessages((prev) => {
           let nextList = res.messages;
           // If modem dropped a couple items transiently, merge with previous known messages
@@ -148,6 +206,16 @@ export function App() {
       const res = await api.getStatus(targetUrl);
       if (res.ok && res.summary) {
         setStatus(res.summary);
+        const now = Date.now();
+        const rx = Number(res.summary.rxBytes || 0);
+        const tx = Number(res.summary.txBytes || 0);
+        if (prevTrafficRef.current && now > prevTrafficRef.current.at) {
+          const dtSec = (now - prevTrafficRef.current.at) / 1000;
+          const downBps = Math.max(0, (rx - prevTrafficRef.current.rx) / dtSec);
+          const upBps = Math.max(0, (tx - prevTrafficRef.current.tx) / dtSec);
+          setSpeedHistory((prev) => [...prev.slice(-29), { time: now, downBps, upBps }]);
+        }
+        prevTrafficRef.current = { rx, tx, at: now };
       }
     } finally {
       statusInFlightRef.current = false;
@@ -158,13 +226,30 @@ export function App() {
   const handleConnected = (dev: DeviceInfo) => {
     lastCountsRef.current = null;
     lastFingerprintRef.current = '';
+    knownInboxIdsRef.current = new Set();
+    prevTrafficRef.current = null;
+    setSpeedHistory([]);
     setDevice(dev);
     setTab(dev.supportsSms ? 'messages' : 'settings');
     if (dev.family !== 'generic') {
-      // Load SMS first, then status sequentially so we never race the tiny modem
+      if (settings.desktopNotifications && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+        Notification.requestPermission().catch(() => {});
+      }
       fetchSms(dev.url).then(() => fetchStatus(dev.url));
     }
   };
+
+  // Real-time traffic speed sampling when Live Monitor is active (every 4s on Status tab, 12s elsewhere)
+  useEffect(() => {
+    if (!device || device.family === 'generic' || !liveMonitor) return;
+    const ms = tab === 'status' ? 4000 : 12000;
+    const id = setInterval(() => {
+      if (!smsInFlightRef.current && !statusInFlightRef.current) {
+        fetchStatus(device.url, { silent: true });
+      }
+    }, ms);
+    return () => clearInterval(id);
+  }, [device?.url, liveMonitor, tab]);
 
   // Smart differential polling: ONLY checks tiny counts (2 fast GETs),
   // and ONLY reloads full SMS list when a message was actually added/removed!
@@ -225,12 +310,28 @@ export function App() {
     }
   };
 
-  const handleDeleteSms = async (box: 'inbox' | 'outbox', idents: string[]) => {
+  const handleDeleteSms = async (box: 'inbox' | 'outbox', idents: string[], alsoArchive = false) => {
     if (!device) return;
-    const res = await api.deleteSms(device.url, box, idents);
+    const res = await api.deleteSms(device.url, box, idents, alsoArchive);
     if (res.ok) {
-      notify('ההודעה נמחקה');
+      notify(alsoArchive ? 'ההודעה נמחקה מהארכיון' : 'ההודעה נמחקה מהנטסטיק');
       fetchSms(device.url);
+    }
+  };
+
+  const handleImportContacts = async (list: Array<{ name: string; phone: string; tag?: string }>) => {
+    const res = await api.importContacts(list);
+    if (res.ok) {
+      setContacts(res.contacts);
+      notify(`יובאו ${res.added} אנשי קשר חדשים ועודכנו ${res.updated}!`);
+    }
+  };
+
+  const handleSaveTemplates = async (next: SmsTemplate[]) => {
+    const res = await api.saveTemplates(next);
+    if (res.ok) {
+      setTemplates(res.templates);
+      notify('התבניות נשמרו');
     }
   };
 
@@ -337,6 +438,15 @@ export function App() {
             )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {speedHistory.length > 0 && (
+              <span className="chip ltr" title="מהירות הורדה והעלאה חיה">
+                <ArrowDown size={12} color="#1a73e8" />
+                <span>{formatSpeed(speedHistory[speedHistory.length - 1].downBps)}</span>
+                <span style={{ opacity: 0.4 }}>|</span>
+                <ArrowUp size={12} color="#0b8043" />
+                <span>{formatSpeed(speedHistory[speedHistory.length - 1].upBps)}</span>
+              </span>
+            )}
             <span className="chip">{device.familyLabel}</span>
           </div>
         </header>
@@ -346,6 +456,7 @@ export function App() {
             <MessagesPage
               messages={messages}
               contacts={contacts}
+              templates={templates}
               loading={smsLoading}
               initialPhone={chatTargetPhone}
               onClearInitialPhone={() => setChatTargetPhone(null)}
@@ -353,6 +464,7 @@ export function App() {
               onSend={handleSendSms}
               onMarkRead={handleMarkRead}
               onDelete={handleDeleteSms}
+              onSaveTemplates={handleSaveTemplates}
               onQuickSaveContact={(phone) => {
                 setContactPrefillPhone(phone);
                 setTab('contacts');
@@ -366,17 +478,22 @@ export function App() {
               prefillPhone={contactPrefillPhone}
               onClearPrefill={() => setContactPrefillPhone(null)}
               onSave={handleSaveContact}
+              onImport={handleImportContacts}
               onDelete={handleDeleteContact}
               onStartChat={(phone) => {
                 setChatTargetPhone(phone);
                 setTab('messages');
               }}
+              notify={notify}
             />
           )}
           {tab === 'status' && (
             <StatusPage
               device={device}
               status={status}
+              speedHistory={speedHistory}
+              liveMonitor={liveMonitor}
+              onToggleLiveMonitor={() => setLiveMonitor((v) => !v)}
               loading={statusLoading}
               onRefresh={() => fetchStatus(device.url)}
             />

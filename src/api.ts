@@ -1,4 +1,12 @@
-import type { AppSettings, Contact, DeviceInfo, DeviceStatusSummary, SecurityMeta, SmsMessage } from './types';
+import type {
+  AppSettings,
+  Contact,
+  DeviceInfo,
+  DeviceStatusSummary,
+  SecurityMeta,
+  SmsMessage,
+  SmsTemplate,
+} from './types';
 
 async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(path, {
@@ -20,6 +28,7 @@ export const api = {
       lastDeviceUrl: string;
       settings: AppSettings;
       contacts: Contact[];
+      templates: SmsTemplate[];
       profiles: Array<{ url: string; family: string; label: string; username: string; hasSavedPassword: boolean }>;
     }>('/api/bootstrap'),
 
@@ -121,10 +130,10 @@ export const api = {
       body: JSON.stringify({ url, ident }),
     }),
 
-  deleteSms: (url: string, box: 'inbox' | 'outbox', idents: string[]) =>
+  deleteSms: (url: string, box: 'inbox' | 'outbox', idents: string[], alsoArchive = false) =>
     apiFetch<{ ok: boolean; deleted?: number }>('/api/sms/delete', {
       method: 'POST',
-      body: JSON.stringify({ url, box, idents }),
+      body: JSON.stringify({ url, box, idents, alsoArchive }),
     }),
 
   getSetting: (url: string, endpoint: string) =>
@@ -142,6 +151,18 @@ export const api = {
     apiFetch<{ ok: boolean; contact: Contact; contacts: Contact[] }>('/api/contacts', {
       method: 'POST',
       body: JSON.stringify(contact),
+    }),
+
+  importContacts: (contacts: Array<{ name: string; phone: string; tag?: string }>) =>
+    apiFetch<{ ok: boolean; added: number; updated: number; contacts: Contact[] }>('/api/contacts/import', {
+      method: 'POST',
+      body: JSON.stringify({ contacts }),
+    }),
+
+  saveTemplates: (templates: SmsTemplate[]) =>
+    apiFetch<{ ok: boolean; templates: SmsTemplate[] }>('/api/templates', {
+      method: 'POST',
+      body: JSON.stringify({ templates }),
     }),
 
   deleteContact: (id: string) =>

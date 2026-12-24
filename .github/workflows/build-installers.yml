@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-installers-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-frontend:
     runs-on: ubuntu-latest
@@ -83,8 +87,8 @@ jobs:
             <key>CFBundleName</key><string>נטסטיק האב</string>
             <key>CFBundleDisplayName</key><string>נטסטיק האב</string>
             <key>CFBundleIdentifier</key><string>com.netstickhub.app</string>
-            <key>CFBundleVersion</key><string>1.1.0</string>
-            <key>CFBundleShortVersionString</key><string>1.1.0</string>
+            <key>CFBundleVersion</key><string>1.2.0</string>
+            <key>CFBundleShortVersionString</key><string>1.2.0</string>
             <key>CFBundleExecutable</key><string>NetstickHub</string>
             <key>CFBundleIconFile</key><string>AppIcon</string>
             <key>CFBundlePackageType</key><string>APPL</string>
@@ -178,4 +182,4 @@ jobs:
           fi
           gh release create "$TAG" artifacts/* \
             --title "נטסטיק האב $TAG" \
-            --notes "גרסה עצמאית וניידת מלאה למק (Apple Silicon ו-Intel) ולווינדוס (x64) — ללא צורך בהתקנת Node.js! כוללת איחוד שיחות, תיקון שעון אוטומטי, יציבות ללא ריצודים וצירוף קבצים ותמונות דרך קישור קצר."
+            --notes "גרסה עצמאית וניידת מלאה למק (Apple Silicon ו-Intel) ולווינדוס (x64) — ללא צורך בהתקנת Node.js! כוללת גרף מהירות חי, מד קליטה חזותי, התראות שולחן עבודה, ייבוא אנשי קשר VCF/CSV, ארכיון הודעות אוטומטי, תבניות ושליחה למספר נמענים, צירוף קבצים, איחוד שיחות ותיקון שעון אוטומטי."

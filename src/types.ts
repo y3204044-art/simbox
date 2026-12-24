@@ -32,6 +32,18 @@ export interface Contact {
   updatedAt?: string;
 }
 
+export interface SmsTemplate {
+  id: string;
+  title: string;
+  text: string;
+}
+
+export interface SpeedPoint {
+  time: number;
+  downBps: number;
+  upBps: number;
+}
+
 export interface SmsMessage {
   id: string;
   ident: string;
@@ -42,6 +54,7 @@ export interface SmsMessage {
   timestamp: string;
   unread: boolean;
   index?: number;
+  archivedOnly?: boolean;
 }
 
 export interface AppSettings {
@@ -51,6 +64,7 @@ export interface AppSettings {
   autoScanOnLaunch: boolean;
   autoRefreshSeconds: number;
   desktopNotifications: boolean;
+  autoArchiveSms: boolean;
 }
 
 export interface SecurityMeta {

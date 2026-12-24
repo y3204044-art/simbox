@@ -5,9 +5,13 @@ import { fileURLToPath } from 'node:url';
 import {
   loadData,
   upsertContact,
+  bulkImportContacts,
   deleteContact,
+  saveTemplates,
   upsertProfile,
   updateSettings,
+  mergeWithArchive,
+  removeFromArchive,
 } from './store.js';
 import {
   saveSecret,
@@ -125,6 +129,7 @@ const server = http.createServer(async (req, res) => {
         lastDeviceUrl: data.lastDeviceUrl,
         settings: data.settings,
         contacts: data.contacts,
+        templates: data.templates,
         profiles,
       });
     }
@@ -258,12 +263,16 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, unsupported: true });
     }
 
-    // --- SMS: Get All (Retroactive Inbox + Outbox) ---
+    // --- SMS: Get All (Retroactive Inbox + Outbox + Auto Local Archive) ---
     if (pathname === '/api/sms/all' && req.method === 'GET') {
       const targetUrl = urlObj.searchParams.get('url');
       const sess = getSession(targetUrl);
       if (!sess) return json(res, 401, { ok: false, sessionExpired: true, error: 'לא מחובר' });
       const result = await getAdapter(sess.family).getAllSms(targetUrl, sess.session);
+      if (result.ok && Array.isArray(result.messages)) {
+        const autoArchive = loadData().settings?.autoArchiveSms !== false;
+        result.messages = mergeWithArchive(targetUrl, result.messages, autoArchive);
+      }
       return json(res, result.sessionExpired ? 401 : 200, result);
     }
 
@@ -358,17 +367,25 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, result);
     }
 
-    // --- SMS: Delete ---
+    // --- SMS: Delete (optionally also removes from local archive) ---
     if (pathname === '/api/sms/delete' && req.method === 'POST') {
       const body = await readBody(req);
       const sess = getSession(body.url);
       if (!sess) return json(res, 401, { ok: false, sessionExpired: true, error: 'לא מחובר' });
-      const result = await getAdapter(sess.family).deleteSms(
-        body.url,
-        sess.session,
-        body.box || 'inbox',
-        body.idents || []
-      );
+      const idents = Array.isArray(body.idents) ? body.idents : [];
+      const liveIdents = idents.filter((id) => !String(id).startsWith('arch_'));
+      let result = { ok: true, deleted: 0 };
+      if (liveIdents.length > 0) {
+        result = await getAdapter(sess.family).deleteSms(
+          body.url,
+          sess.session,
+          body.box || 'inbox',
+          liveIdents
+        );
+      }
+      if (body.alsoArchive || liveIdents.length === 0) {
+        removeFromArchive(body.url, body.box || 'inbox', idents);
+      }
       return json(res, 200, result);
     }
 
@@ -403,6 +420,16 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const result = upsertContact(body);
       return json(res, 200, { ok: true, ...result });
+    }
+    if (pathname === '/api/contacts/import' && req.method === 'POST') {
+      const body = await readBody(req);
+      const result = bulkImportContacts(body.contacts || []);
+      return json(res, 200, { ok: true, ...result });
+    }
+    if (pathname === '/api/templates' && req.method === 'POST') {
+      const body = await readBody(req);
+      const templates = saveTemplates(body.templates || []);
+      return json(res, 200, { ok: true, templates });
     }
     if (pathname.startsWith('/api/contacts/') && req.method === 'DELETE') {
       const id = decodeURIComponent(pathname.slice('/api/contacts/'.length));
