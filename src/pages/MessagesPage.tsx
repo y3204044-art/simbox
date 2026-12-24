@@ -10,7 +10,10 @@ import {
   MessageSquare,
   Check,
   X,
+  Paperclip,
+  Loader2,
 } from 'lucide-react';
+import { api } from '../api';
 import type { Contact, SmsMessage } from '../types';
 import {
   canonicalPhoneKey,
@@ -71,6 +74,26 @@ function avatarColor(seed: string) {
   return palette[h % palette.length];
 }
 
+function renderMessageWithLinks(text: string) {
+  const parts = String(text || '').split(/(https?:\/\/[^\s]+)/g);
+  return parts.map((part, i) =>
+    /^https?:\/\//i.test(part) ? (
+      <a
+        key={i}
+        href={part}
+        target="_blank"
+        rel="noreferrer"
+        className="ltr"
+        style={{ color: 'inherit', textDecoration: 'underline', fontWeight: 600 }}
+      >
+        {part}
+      </a>
+    ) : (
+      <React.Fragment key={i}>{part}</React.Fragment>
+    )
+  );
+}
+
 export const MessagesPage: React.FC<Props> = ({
   messages,
   contacts,
@@ -92,7 +115,44 @@ export const MessagesPage: React.FC<Props> = ({
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [newPhone, setNewPhone] = useState('');
   const [newText, setNewText] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+
+  const handleFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 15 * 1024 * 1024) {
+      notify('הקובץ גדול מדי (מקסימום 15MB)');
+      return;
+    }
+    setUploading(true);
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = String(reader.result || '');
+          const idx = result.indexOf(',');
+          resolve(idx >= 0 ? result.slice(idx + 1) : result);
+        };
+        reader.onerror = () => reject(new Error('שגיאה בקריאת הקובץ'));
+        reader.readAsDataURL(file);
+      });
+      const res = await api.uploadAttachment(file.name, file.type || 'application/octet-stream', base64, '72h');
+      if (!res.ok || !res.url) {
+        notify(res.error || 'העלאת הקובץ נכשלה');
+        return;
+      }
+      const line = `קובץ מצורף (${file.name}): ${res.url}`;
+      setDraft((prev) => (prev.trim() ? `${prev.trim()}\n${line}` : line));
+      notify('הקובץ הועלה והקישור צורף להודעה (זמין ל-72 שעות)');
+    } catch {
+      notify('שגיאה בהעלאת הקובץ');
+    } finally {
+      setUploading(false);
+    }
+  };
 
   const contactMap = useMemo(() => {
     const map = new Map<string, Contact>();
@@ -457,7 +517,7 @@ export const MessagesPage: React.FC<Props> = ({
                       )}
 
                       <div className={`bubble-row ${m.direction}`}>
-                        <div className="bubble">{m.content}</div>
+                        <div className="bubble">{renderMessageWithLinks(m.content)}</div>
                         {otp && (
                           <button
                             className="otp-pill"
@@ -505,6 +565,22 @@ export const MessagesPage: React.FC<Props> = ({
 
             {canReplyToActive ? (
               <div className="chat-composer">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  style={{ display: 'none' }}
+                  onChange={handleFilePick}
+                />
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 48, height: 48 }}
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploading || sending}
+                  title="צרף תמונה או קובץ (יוצר קישור קצר להודעת SMS)"
+                >
+                  {uploading ? <Loader2 size={20} className="spin" /> : <Paperclip size={20} />}
+                </button>
                 <div style={{ flex: 1 }}>
                   <textarea
                     className="md-textarea"

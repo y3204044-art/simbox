@@ -50,13 +50,13 @@ function json(res, status, payload) {
   res.end(JSON.stringify(payload));
 }
 
-function readBody(req) {
+function readBody(req, maxBytes = 20_000_000) {
   return new Promise((resolve, reject) => {
     let buf = '';
     req.on('data', (chunk) => {
       buf += chunk;
-      if (buf.length > 2_000_000) {
-        reject(new Error('Body too large'));
+      if (buf.length > maxBytes) {
+        reject(new Error('הקובץ גדול מדי (מקסימום 15MB)'));
         req.destroy();
       }
     });
@@ -265,6 +265,74 @@ const server = http.createServer(async (req, res) => {
       if (!sess) return json(res, 401, { ok: false, sessionExpired: true, error: 'לא מחובר' });
       const result = await getAdapter(sess.family).getAllSms(targetUrl, sess.session);
       return json(res, result.sessionExpired ? 401 : 200, result);
+    }
+
+    // --- SMS: Upload file/image attachment and return a short shareable link for SMS ---
+    if (pathname === '/api/sms/upload-attachment' && req.method === 'POST') {
+      const body = await readBody(req, 24_000_000);
+      const filename = String(body.filename || 'file.bin').replace(/[^\w.\-\u0590-\u05FF ]/g, '_');
+      const mimeType = String(body.mimeType || 'application/octet-stream');
+      const b64 = String(body.base64 || '');
+      const expiry = ['1h', '12h', '24h', '72h'].includes(body.expiry) ? body.expiry : '72h';
+      if (!b64) return json(res, 400, { ok: false, error: 'לא נבחר קובץ' });
+
+      const buffer = Buffer.from(b64, 'base64');
+      if (buffer.length > 15 * 1024 * 1024) {
+        return json(res, 400, { ok: false, error: 'הקובץ גדול מדי — עד 15MB' });
+      }
+
+      const blob = new Blob([buffer], { type: mimeType });
+      let shareUrl = null;
+      let provider = '';
+
+      // 1. Primary: Litterbox (Catbox temporary hosting — short clean links, 72h default)
+      try {
+        const fd = new FormData();
+        fd.append('reqtype', 'fileupload');
+        fd.append('time', expiry);
+        fd.append('fileToUpload', blob, filename);
+        const up = await fetch('https://litterbox.catbox.moe/resources/internals/api.php', {
+          method: 'POST',
+          body: fd,
+          signal: AbortSignal.timeout(25000),
+        });
+        const txt = (await up.text()).trim();
+        if (up.ok && /^https?:\/\//i.test(txt)) {
+          shareUrl = txt;
+          provider = `Litterbox (${expiry})`;
+        }
+      } catch {
+        // fallback below
+      }
+
+      // 2. Fallback: tmpfiles.org
+      if (!shareUrl) {
+        try {
+          const fd = new FormData();
+          fd.append('file', blob, filename);
+          const up = await fetch('https://tmpfiles.org/api/v1/upload', {
+            method: 'POST',
+            body: fd,
+            signal: AbortSignal.timeout(25000),
+          });
+          const j = await up.json().catch(() => null);
+          if (j?.data?.url) {
+            shareUrl = String(j.data.url);
+            provider = 'tmpfiles.org';
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (!shareUrl) {
+        return json(res, 502, {
+          ok: false,
+          error: 'העלאת הקובץ נכשלה — בדוק שיש חיבור אינטרנט פעיל ונסה שוב',
+        });
+      }
+
+      return json(res, 200, { ok: true, url: shareUrl, filename, provider, expiry });
     }
 
     // --- SMS: Send ---

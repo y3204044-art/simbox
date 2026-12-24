@@ -28,56 +28,54 @@ jobs:
 
   build-macos:
     needs: build-frontend
-    strategy:
-      matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-            node_arch: arm64
-            label: AppleSilicon
-          - runner: macos-15-intel
-            arch: x64
-            node_arch: x64
-            label: Intel
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: web-dist
           path: dist/
-      - name: Build standalone macOS .app and .dmg (${{ matrix.arch }})
+      - name: Build standalone macOS .dmg for BOTH Apple Silicon (arm64) and Intel (x64)
         run: |
           set -e
           NODE_VER="v22.14.0"
-          NODE_TAR="node-${NODE_VER}-darwin-${{ matrix.node_arch }}.tar.gz"
-          curl -fsSL "https://nodejs.org/dist/${NODE_VER}/${NODE_TAR}" -o "/tmp/${NODE_TAR}"
-          mkdir -p /tmp/node_extract
-          tar -xzf "/tmp/${NODE_TAR}" -C /tmp/node_extract
 
-          APP="release/NetstickHub.app"
-          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/runtime" packaging/AppIcon.iconset packaging/dmg_stage
-
-          # Icon
+          # Generate shared rounded Material You .icns once
+          mkdir -p packaging/AppIcon.iconset
           swift packaging/macos/make_icon.swift packaging/icon_1024.png
           for s in 16 32 128 256 512; do
             sips -z $s $s packaging/icon_1024.png --out "packaging/AppIcon.iconset/icon_${s}x${s}.png" >/dev/null
             s2=$((s * 2))
             sips -z $s2 $s2 packaging/icon_1024.png --out "packaging/AppIcon.iconset/icon_${s}x${s}@2x.png" >/dev/null
           done
-          iconutil -c icns packaging/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
+          iconutil -c icns packaging/AppIcon.iconset -o packaging/AppIcon.icns
 
-          # Native Swift WebKit shell
-          swiftc -O packaging/macos/main.swift -o "$APP/Contents/MacOS/NetstickHub" -framework Cocoa -framework WebKit
+          build_arch() {
+            local ARCH="$1"
+            local TARGET="$2"
+            local NODE_ARCH="$3"
 
-          # Bundle standalone node runtime + frontend + server
-          cp "/tmp/node_extract/node-${NODE_VER}-darwin-${{ matrix.node_arch }}/bin/node" "$APP/Contents/Resources/runtime/node"
-          chmod +x "$APP/Contents/Resources/runtime/node"
-          cp -R dist "$APP/Contents/Resources/dist"
-          cp -R server "$APP/Contents/Resources/server"
-          cp package.json "$APP/Contents/Resources/package.json"
+            local NODE_TAR="node-${NODE_VER}-darwin-${NODE_ARCH}.tar.gz"
+            curl -fsSL "https://nodejs.org/dist/${NODE_VER}/${NODE_TAR}" -o "/tmp/${NODE_TAR}"
+            rm -rf "/tmp/node_extract_${ARCH}"
+            mkdir -p "/tmp/node_extract_${ARCH}"
+            tar -xzf "/tmp/${NODE_TAR}" -C "/tmp/node_extract_${ARCH}"
 
-          cat > "$APP/Contents/Info.plist" << 'EOF'
+            local APP="release/NetstickHub-${ARCH}.app"
+            local STAGE="packaging/dmg_stage_${ARCH}"
+            rm -rf "$APP" "$STAGE"
+            mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/runtime" "$STAGE"
+
+            cp packaging/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+            swiftc -O -target "$TARGET" packaging/macos/main.swift -o "$APP/Contents/MacOS/NetstickHub" -framework Cocoa -framework WebKit
+
+            cp "/tmp/node_extract_${ARCH}/node-${NODE_VER}-darwin-${NODE_ARCH}/bin/node" "$APP/Contents/Resources/runtime/node"
+            chmod +x "$APP/Contents/Resources/runtime/node"
+            cp -R dist "$APP/Contents/Resources/dist"
+            cp -R server "$APP/Contents/Resources/server"
+            cp package.json "$APP/Contents/Resources/package.json"
+
+            cat > "$APP/Contents/Info.plist" << 'EOF'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -85,8 +83,8 @@ jobs:
             <key>CFBundleName</key><string>נטסטיק האב</string>
             <key>CFBundleDisplayName</key><string>נטסטיק האב</string>
             <key>CFBundleIdentifier</key><string>com.netstickhub.app</string>
-            <key>CFBundleVersion</key><string>1.0.0</string>
-            <key>CFBundleShortVersionString</key><string>1.0.0</string>
+            <key>CFBundleVersion</key><string>1.1.0</string>
+            <key>CFBundleShortVersionString</key><string>1.1.0</string>
             <key>CFBundleExecutable</key><string>NetstickHub</string>
             <key>CFBundleIconFile</key><string>AppIcon</string>
             <key>CFBundlePackageType</key><string>APPL</string>
@@ -101,17 +99,21 @@ jobs:
           </plist>
           EOF
 
-          codesign --force --deep --sign - "$APP"
+            codesign --force --deep --sign - "$APP"
 
-          DMG="release/NetstickHub-macOS-${{ matrix.arch }}.dmg"
-          cp -R "$APP" "packaging/dmg_stage/נטסטיק האב.app"
-          ln -s /Applications "packaging/dmg_stage/Applications"
-          hdiutil create -volname "נטסטיק האב" -srcfolder packaging/dmg_stage -ov -format UDZO "$DMG"
-          ls -lh "$DMG"
+            local DMG="release/NetstickHub-macOS-${ARCH}.dmg"
+            cp -R "$APP" "$STAGE/נטסטיק האב.app"
+            ln -s /Applications "$STAGE/Applications"
+            hdiutil create -volname "נטסטיק האב" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+            ls -lh "$DMG"
+          }
+
+          build_arch "x64" "x86_64-apple-macos12.0" "x64"
+          build_arch "arm64" "arm64-apple-macos12.0" "arm64"
       - uses: actions/upload-artifact@v4
         with:
-          name: NetstickHub-macOS-${{ matrix.arch }}
-          path: release/NetstickHub-macOS-${{ matrix.arch }}.dmg
+          name: NetstickHub-macOS-Installers
+          path: release/NetstickHub-macOS-*.dmg
 
   build-windows:
     needs: build-frontend
@@ -134,13 +136,11 @@ jobs:
           $outDir = "release\NetstickHub-Windows"
           New-Item -ItemType Directory -Force -Path "$outDir\runtime" | Out-Null
 
-          # Copy standalone node.exe runtime (zero external install needed!)
           Copy-Item "$env:TEMP\node_win\node-$nodeVer-win-x64\node.exe" "$outDir\runtime\node.exe"
           Copy-Item -Recurse "dist" "$outDir\dist"
           Copy-Item -Recurse "server" "$outDir\server"
           Copy-Item "package.json" "$outDir\package.json"
 
-          # Compile native Windows GUI launcher NetstickHub.exe (no console window, auto-kills server on close!)
           $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
           & $csc /target:winexe /optimize+ /out:"$outDir\NetstickHub.exe" /r:System.Windows.Forms.dll packaging\windows\Launcher.cs
 
@@ -174,8 +174,8 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           if [[ "$TAG" != v* ]]; then
-            TAG="v1.0.0-$(date +%Y%m%d%H%M)"
+            TAG="v1.1.0-$(date +%Y%m%d%H%M)"
           fi
           gh release create "$TAG" artifacts/* \
             --title "נטסטיק האב $TAG" \
-            --notes "גרסה עצמאית וניידת מלאה למק (Apple Silicon ו-Intel) ולווינדוס (x64) — ללא צורך בהתקנת Node.js!"
+            --notes "גרסה עצמאית וניידת מלאה למק (Apple Silicon ו-Intel) ולווינדוס (x64) — ללא צורך בהתקנת Node.js! כוללת איחוד שיחות, תיקון שעון אוטומטי, יציבות ללא ריצודים וצירוף קבצים ותמונות דרך קישור קצר."

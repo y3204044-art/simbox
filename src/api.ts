@@ -100,6 +100,15 @@ export const api = {
       note?: string;
     }>(`/api/sms/all?url=${encodeURIComponent(url)}`),
 
+  uploadAttachment: (filename: string, mimeType: string, base64: string, expiry = '72h') =>
+    apiFetch<{ ok: boolean; url?: string; filename?: string; provider?: string; error?: string }>(
+      '/api/sms/upload-attachment',
+      {
+        method: 'POST',
+        body: JSON.stringify({ filename, mimeType, base64, expiry }),
+      }
+    ),
+
   sendSms: (url: string, address: string, content: string) =>
     apiFetch<{ ok: boolean; sessionExpired?: boolean; error?: string }>('/api/sms/send', {
       method: 'POST',
