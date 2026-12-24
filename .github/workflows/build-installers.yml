@@ -1,4 +1,4 @@
-name: Build SimBox Installers (macOS Universal & Windows Setup)
+name: Build SimBox Installers (macOS Silicon, macOS Intel & Windows Setup)
 
 on:
   push:
@@ -39,7 +39,7 @@ jobs:
         with:
           name: web-dist
           path: dist/
-      - name: Build single Universal macOS .dmg (Apple Silicon + Intel)
+      - name: Build separate lightweight standalone DMGs for Apple Silicon & Intel
         run: |
           set -e
           NODE_VER="v22.14.0"
@@ -53,37 +53,31 @@ jobs:
           done
           iconutil -c icns packaging/AppIcon.iconset -o packaging/AppIcon.icns
 
-          curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-darwin-x64.tar.gz" -o /tmp/node-x64.tar.gz
-          curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-darwin-arm64.tar.gz" -o /tmp/node-arm64.tar.gz
-          mkdir -p /tmp/n_x64 /tmp/n_arm64
-          tar -xzf /tmp/node-x64.tar.gz -C /tmp/n_x64
-          tar -xzf /tmp/node-arm64.tar.gz -C /tmp/n_arm64
+          build_arch() {
+            local LABEL="$1"
+            local TARGET="$2"
+            local NODE_ARCH="$3"
 
-          APP="release/SimBox.app"
-          STAGE="packaging/dmg_stage"
-          rm -rf "$APP" "$STAGE"
-          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/runtime" "$STAGE"
+            local NODE_TAR="node-${NODE_VER}-darwin-${NODE_ARCH}.tar.gz"
+            curl -fsSL "https://nodejs.org/dist/${NODE_VER}/${NODE_TAR}" -o "/tmp/${NODE_TAR}"
+            rm -rf "/tmp/n_${LABEL}" && mkdir -p "/tmp/n_${LABEL}"
+            tar -xzf "/tmp/${NODE_TAR}" -C "/tmp/n_${LABEL}"
 
-          cp packaging/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+            local APP="release/SimBox-${LABEL}.app"
+            local STAGE="packaging/dmg_stage_${LABEL}"
+            rm -rf "$APP" "$STAGE"
+            mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/runtime" "$STAGE"
 
-          swiftc -O -target x86_64-apple-macos12.0 packaging/macos/main.swift -o /tmp/SimBox_x64 -framework Cocoa -framework WebKit
-          swiftc -O -target arm64-apple-macos12.0 packaging/macos/main.swift -o /tmp/SimBox_arm64 -framework Cocoa -framework WebKit
-          lipo -create /tmp/SimBox_x64 /tmp/SimBox_arm64 -output "$APP/Contents/MacOS/SimBox"
+            cp packaging/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+            swiftc -O -target "$TARGET" packaging/macos/main.swift -o "$APP/Contents/MacOS/SimBox" -framework Cocoa -framework WebKit
 
-          lipo -create \
-            "/tmp/n_x64/node-${NODE_VER}-darwin-x64/bin/node" \
-            "/tmp/n_arm64/node-${NODE_VER}-darwin-arm64/bin/node" \
-            -output "$APP/Contents/Resources/runtime/node"
-          chmod +x "$APP/Contents/Resources/runtime/node"
+            cp "/tmp/n_${LABEL}/node-${NODE_VER}-darwin-${NODE_ARCH}/bin/node" "$APP/Contents/Resources/runtime/node"
+            chmod +x "$APP/Contents/Resources/runtime/node"
+            cp -R dist "$APP/Contents/Resources/dist"
+            cp -R server "$APP/Contents/Resources/server"
+            cp package.json "$APP/Contents/Resources/package.json"
 
-          file "$APP/Contents/MacOS/SimBox"
-          file "$APP/Contents/Resources/runtime/node"
-
-          cp -R dist "$APP/Contents/Resources/dist"
-          cp -R server "$APP/Contents/Resources/server"
-          cp package.json "$APP/Contents/Resources/package.json"
-
-          cat > "$APP/Contents/Info.plist" << 'EOF'
+            cat > "$APP/Contents/Info.plist" << 'EOF'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -91,8 +85,8 @@ jobs:
             <key>CFBundleName</key><string>סימבוקס</string>
             <key>CFBundleDisplayName</key><string>סימבוקס</string>
             <key>CFBundleIdentifier</key><string>com.simbox.app</string>
-            <key>CFBundleVersion</key><string>1.3.0</string>
-            <key>CFBundleShortVersionString</key><string>1.3.0</string>
+            <key>CFBundleVersion</key><string>1.3.1</string>
+            <key>CFBundleShortVersionString</key><string>1.3.1</string>
             <key>CFBundleExecutable</key><string>SimBox</string>
             <key>CFBundleIconFile</key><string>AppIcon</string>
             <key>CFBundlePackageType</key><string>APPL</string>
@@ -107,17 +101,21 @@ jobs:
           </plist>
           EOF
 
-          codesign --force --deep --sign - "$APP"
+            codesign --force --deep --sign - "$APP"
 
-          DMG="release/SimBox-macOS-Universal.dmg"
-          cp -R "$APP" "$STAGE/סימבוקס.app"
-          ln -s /Applications "$STAGE/Applications"
-          hdiutil create -volname "סימבוקס" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
-          ls -lh "$DMG"
+            local DMG="release/SimBox-macOS-${LABEL}.dmg"
+            cp -R "$APP" "$STAGE/סימבוקס.app"
+            ln -s /Applications "$STAGE/Applications"
+            hdiutil create -volname "סימבוקס" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+            ls -lh "$DMG"
+          }
+
+          build_arch "AppleSilicon" "arm64-apple-macos12.0" "arm64"
+          build_arch "Intel" "x86_64-apple-macos12.0" "x64"
       - uses: actions/upload-artifact@v4
         with:
-          name: SimBox-macOS-Universal
-          path: release/SimBox-macOS-Universal.dmg
+          name: SimBox-macOS-Installers
+          path: release/SimBox-macOS-*.dmg
 
   build-windows:
     needs: build-frontend
@@ -176,9 +174,9 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           if [[ "$TAG" != v* ]]; then
-            TAG="v1.3.0-$(date +%Y%m%d%H%M)"
+            TAG="v1.3.1-$(date +%Y%m%d%H%M)"
           fi
-          gh release create "$TAG" artifacts/* \
+          gh release create "$TAG" artifacts/*.dmg artifacts/*.exe \
             -R "${{ github.repository }}" \
             --title "סימבוקס (SimBox) $TAG" \
-            --notes "התקנה פשוטה בקובץ אחד למק ולווינדוס (ללא צורך בהתקנת Node.js): קובץ SimBox-Windows-Setup.exe לווינדוס וקובץ SimBox-macOS-Universal.dmg אוניברסלי לכל סוגי המק (M1/M2/M3/M4 וגם Intel)."
+            --notes "גרסה עצמאית מלאה של סימבוקס (SimBox) ללא צורך בהתקנת Node.js: מתקין רגיל בעברית לווינדוס (SimBox-Windows-Setup.exe), גרסה קלה למק Apple Silicon (SimBox-macOS-AppleSilicon.dmg) וגרסה קלה למק Intel (SimBox-macOS-Intel.dmg)."
