@@ -37,6 +37,31 @@ const ALLOWED_CGI = new Set([
   'factory',
 ]);
 
+function parseDeviceLocalTime(str) {
+  const m = String(str || '').match(/^(\d{4})-(\d{1,2})-(\d{1,2})[T\s](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?/);
+  if (!m) return null;
+  return new Date(
+    Number(m[1]),
+    Number(m[2]) - 1,
+    Number(m[3]),
+    Number(m[4]),
+    Number(m[5]),
+    Number(m[6] || 0)
+  );
+}
+
+function formatLocalTimestamp(d) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function shiftTimestamp(ts, deltaMs) {
+  if (!deltaMs) return ts;
+  const d = parseDeviceLocalTime(ts);
+  if (!d) return ts;
+  return formatLocalTimestamp(new Date(d.getTime() + deltaMs));
+}
+
 // Per-device serial queue so we never overwhelm the tiny MDM9607 CGI server
 const deviceQueues = new Map();
 function enqueueDevice(baseUrl, fn) {
@@ -322,6 +347,26 @@ export const ufiAdapter = {
   async getAllSms(rawUrl, session) {
     const baseUrl = normalizeUrl(rawUrl);
     return enqueueDevice(baseUrl, async () => {
+      // Detect modem internal clock timezone offset (e.g. default UTC+8 China vs local UTC+2 Israel).
+      // Incoming SMS timestamps come from the carrier SMSC in local time, whereas outbox SMS
+      // timestamps are stamped by the modem's internal clock!
+      let outboxOffsetMs = 0;
+      try {
+        const dev = await requestJson(`${baseUrl}/cgi-bin/devicestatus2.cgi`, { session, timeoutMs: 4000 });
+        const devTime = parseDeviceLocalTime(dev?.data?.current_time);
+        if (devTime) {
+          const rawDiff = devTime.getTime() - Date.now();
+          // Round to nearest 30 minutes (timezone offsets are multiples of 30 min)
+          const halfHour = 30 * 60 * 1000;
+          const rounded = Math.round(rawDiff / halfHour) * halfHour;
+          if (Math.abs(rounded) >= halfHour && Math.abs(rounded) <= 18 * 60 * 60 * 1000) {
+            outboxOffsetMs = -rounded;
+          }
+        }
+      } catch {
+        // ignore clock check errors
+      }
+
       const inbox = await this.fetchAllFromBox(baseUrl, session, 'inbox');
       if (inbox.sessionExpired) {
         return { ok: false, sessionExpired: true, error: 'פג תוקף ההתחברות לנטסטיק' };
@@ -331,13 +376,18 @@ export const ufiAdapter = {
         return { ok: false, sessionExpired: true, error: 'פג תוקף ההתחברות לנטסטיק' };
       }
 
+      const adjustedOutbox = outboxOffsetMs
+        ? outbox.items.map((m) => ({ ...m, timestamp: shiftTimestamp(m.timestamp, outboxOffsetMs) }))
+        : outbox.items;
+
       return {
         ok: true,
         inboxCount: inbox.total,
         unreadCount: inbox.unreadCount,
         outboxCount: outbox.total,
+        outboxClockCorrectionMinutes: Math.round(outboxOffsetMs / 60000),
         incomplete: Boolean(inbox.incomplete || outbox.incomplete),
-        messages: [...inbox.items, ...outbox.items].sort((a, b) =>
+        messages: [...inbox.items, ...adjustedOutbox].sort((a, b) =>
           (b.timestamp || '').localeCompare(a.timestamp || '')
         ),
       };

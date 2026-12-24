@@ -31,7 +31,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - runner: macos-14
+          - runner: macos-15
             arch: arm64
             node_arch: arm64
             label: AppleSilicon
