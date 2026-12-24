@@ -245,6 +245,19 @@ const server = http.createServer(async (req, res) => {
       return json(res, result.sessionExpired ? 401 : 200, result);
     }
 
+    // --- SMS: Lightweight counts check (avoids reloading all 64+ SMS when nothing changed) ---
+    if (pathname === '/api/sms/check' && req.method === 'GET') {
+      const targetUrl = urlObj.searchParams.get('url');
+      const sess = getSession(targetUrl);
+      if (!sess) return json(res, 401, { ok: false, sessionExpired: true, error: 'לא מחובר' });
+      const adapter = getAdapter(sess.family);
+      if (typeof adapter.checkSmsCounts === 'function') {
+        const result = await adapter.checkSmsCounts(targetUrl, sess.session);
+        return json(res, result.sessionExpired ? 401 : 200, result);
+      }
+      return json(res, 200, { ok: true, unsupported: true });
+    }
+
     // --- SMS: Get All (Retroactive Inbox + Outbox) ---
     if (pathname === '/api/sms/all' && req.method === 'GET') {
       const targetUrl = urlObj.searchParams.get('url');

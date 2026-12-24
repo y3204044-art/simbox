@@ -37,7 +37,16 @@ const ALLOWED_CGI = new Set([
   'factory',
 ]);
 
-async function requestJson(url, { method = 'GET', session, body, timeoutMs = 6000 } = {}) {
+// Per-device serial queue so we never overwhelm the tiny MDM9607 CGI server
+const deviceQueues = new Map();
+function enqueueDevice(baseUrl, fn) {
+  const prev = deviceQueues.get(baseUrl) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  deviceQueues.set(baseUrl, next.catch(() => {}));
+  return next;
+}
+
+async function requestJson(url, { method = 'GET', session, body, timeoutMs = 8000 } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -168,75 +177,94 @@ export const ufiAdapter = {
 
   async getStatus(rawUrl, session) {
     const baseUrl = normalizeUrl(rawUrl);
-    const [status, mobile, device, lan, traffic] = await Promise.all([
-      requestJson(`${baseUrl}/cgi-bin/status2.cgi`, { session }).catch(() => ({ data: {} })),
-      requestJson(`${baseUrl}/cgi-bin/mobilestatus2.cgi`, { session }).catch(() => ({ data: {} })),
-      requestJson(`${baseUrl}/cgi-bin/devicestatus2.cgi`, { session }).catch(() => ({ data: {} })),
-      requestJson(`${baseUrl}/cgi-bin/lanstatus.cgi`, { session }).catch(() => ({ data: {} })),
-      requestJson(`${baseUrl}/cgi-bin/trafficstatistics.cgi`, { session }).catch(() => ({ data: {} })),
-    ]);
+    return enqueueDevice(baseUrl, async () => {
+      const status = await requestJson(`${baseUrl}/cgi-bin/status2.cgi`, { session }).catch(() => ({ data: {} }));
+      if (status.data?.redirectLogin) {
+        return { ok: false, sessionExpired: true, error: 'פג תוקף ההתחברות לנטסטיק' };
+      }
+      const mobile = await requestJson(`${baseUrl}/cgi-bin/mobilestatus2.cgi`, { session }).catch(() => ({ data: {} }));
+      const device = await requestJson(`${baseUrl}/cgi-bin/devicestatus2.cgi`, { session }).catch(() => ({ data: {} }));
+      const lan = await requestJson(`${baseUrl}/cgi-bin/lanstatus.cgi`, { session }).catch(() => ({ data: {} }));
+      const traffic = await requestJson(`${baseUrl}/cgi-bin/trafficstatistics.cgi`, { session }).catch(() => ({ data: {} }));
 
-    if (
-      status.data?.redirectLogin ||
-      mobile.data?.redirectLogin ||
-      device.data?.redirectLogin
-    ) {
-      return { ok: false, sessionExpired: true, error: 'פג תוקף ההתחברות לנטסטיק' };
-    }
+      if (mobile.data?.redirectLogin || device.data?.redirectLogin) {
+        return { ok: false, sessionExpired: true, error: 'פג תוקף ההתחברות לנטסטיק' };
+      }
 
-    let netTypeStr = 'LTE';
-    const rawSysInfo = mobile.data?.sys_info;
-    if (typeof rawSysInfo === 'string' && rawSysInfo) {
-      netTypeStr = rawSysInfo;
-    } else if (rawSysInfo && typeof rawSysInfo === 'object') {
-      if (rawSysInfo.lte_srv_status_info?.srv_status === 2) netTypeStr = 'LTE 4G';
-      else if (rawSysInfo.wcdma_srv_status_info?.srv_status === 2) netTypeStr = 'WCDMA 3G';
-      else if (rawSysInfo.gsm_srv_status_info?.srv_status === 2) netTypeStr = 'GSM 2G';
-    } else if (typeof status.data?.net_type === 'string' && status.data.net_type) {
-      netTypeStr = status.data.net_type;
-    }
+      let netTypeStr = 'LTE';
+      const rawSysInfo = mobile.data?.sys_info;
+      if (typeof rawSysInfo === 'string' && rawSysInfo) {
+        netTypeStr = rawSysInfo;
+      } else if (rawSysInfo && typeof rawSysInfo === 'object') {
+        if (rawSysInfo.lte_srv_status_info?.srv_status === 2) netTypeStr = 'LTE 4G';
+        else if (rawSysInfo.wcdma_srv_status_info?.srv_status === 2) netTypeStr = 'WCDMA 3G';
+        else if (rawSysInfo.gsm_srv_status_info?.srv_status === 2) netTypeStr = 'GSM 2G';
+      } else if (typeof status.data?.net_type === 'string' && status.data.net_type) {
+        netTypeStr = status.data.net_type;
+      }
 
-    return {
-      ok: true,
-      summary: {
-        operator: mobile.data?.operator_name || status.data?.operator_name || '',
-        networkType: netTypeStr,
-        connected: Boolean(
-          mobile.data?.mobile_data_connected ?? status.data?.wan_connected ?? 0
-        ),
-        cardState: mobile.data?.card_state,
-        pinState: mobile.data?.pin_state,
-        signal: mobile.data?.sig_info?.lte_sig_info || status.data?.sig_info?.lte_sig_info || status.data?.sig_info || {},
-        imei: mobile.data?.imei || lan.data?.imei || '',
-        imsi: mobile.data?.imsi || '',
-        iccid: lan.data?.iccid || '',
-        wanIp: mobile.data?.addr || '',
-        gateway: mobile.data?.gateway || lan.data?.gateway_ip || '',
-        dns1: mobile.data?.primary_dns || '',
-        dns2: mobile.data?.secondary_dns || '',
-        wifiSsid: lan.data?.ssid || '',
-        wifiMac: device.data?.wifi_mac || '',
-        wifiEnabled: status.data?.disable_wifi === undefined ? true : Number(status.data.disable_wifi) === 0,
-        wifiClients: Array.isArray(lan.data?.ap_clients) ? lan.data.ap_clients : [],
-        dhcpClients: Array.isArray(lan.data?.dhcp_clients) ? lan.data.dhcp_clients : [],
-        uptimeSeconds: Number(device.data?.boot_time || 0),
-        memTotal: device.data?.MemTotal ? `${(Number(device.data.MemTotal) / 1024).toFixed(1)} MB` : '',
-        memFree: device.data?.MemFree ? `${(Number(device.data.MemFree) / 1024).toFixed(1)} MB` : '',
-        swVersion: device.data?.sw_version || mobile.data?.sw_version || '',
-        webuiVersion: device.data?.webui_version || '',
-        kernelVersion: device.data?.kernel_version || '',
-        rxBytes: Number(traffic.data?.rx_bytes || 0),
-        txBytes: Number(traffic.data?.tx_bytes || 0),
-        callDuration: Number(traffic.data?.call_duration || 0),
-      },
-      raw: {
-        status: status.data,
-        mobile: mobile.data,
-        device: device.data,
-        lan: lan.data,
-        traffic: traffic.data,
-      },
-    };
+      return {
+        ok: true,
+        summary: {
+          operator: mobile.data?.operator_name || status.data?.operator_name || '',
+          networkType: netTypeStr,
+          connected: Boolean(
+            mobile.data?.mobile_data_connected ?? status.data?.wan_connected ?? 0
+          ),
+          cardState: mobile.data?.card_state,
+          pinState: mobile.data?.pin_state,
+          signal: mobile.data?.sig_info?.lte_sig_info || status.data?.sig_info?.lte_sig_info || status.data?.sig_info || {},
+          imei: mobile.data?.imei || lan.data?.imei || '',
+          imsi: mobile.data?.imsi || '',
+          iccid: lan.data?.iccid || '',
+          wanIp: mobile.data?.addr || '',
+          gateway: mobile.data?.gateway || lan.data?.gateway_ip || '',
+          dns1: mobile.data?.primary_dns || '',
+          dns2: mobile.data?.secondary_dns || '',
+          wifiSsid: lan.data?.ssid || '',
+          wifiMac: device.data?.wifi_mac || '',
+          wifiEnabled: status.data?.disable_wifi === undefined ? true : Number(status.data.disable_wifi) === 0,
+          wifiClients: Array.isArray(lan.data?.ap_clients) ? lan.data.ap_clients : [],
+          dhcpClients: Array.isArray(lan.data?.dhcp_clients) ? lan.data.dhcp_clients : [],
+          uptimeSeconds: Number(device.data?.boot_time || 0),
+          memTotal: device.data?.MemTotal ? `${(Number(device.data.MemTotal) / 1024).toFixed(1)} MB` : '',
+          memFree: device.data?.MemFree ? `${(Number(device.data.MemFree) / 1024).toFixed(1)} MB` : '',
+          swVersion: device.data?.sw_version || mobile.data?.sw_version || '',
+          webuiVersion: device.data?.webui_version || '',
+          kernelVersion: device.data?.kernel_version || '',
+          rxBytes: Number(traffic.data?.rx_bytes || 0),
+          txBytes: Number(traffic.data?.tx_bytes || 0),
+          callDuration: Number(traffic.data?.call_duration || 0),
+        },
+        raw: {
+          status: status.data,
+          mobile: mobile.data,
+          device: device.data,
+          lan: lan.data,
+          traffic: traffic.data,
+        },
+      };
+    });
+  },
+
+  async checkSmsCounts(rawUrl, session) {
+    const baseUrl = normalizeUrl(rawUrl);
+    return enqueueDevice(baseUrl, async () => {
+      const inboxInfo = await requestJson(`${baseUrl}/cgi-bin/smsinboxinfo.cgi`, { session, timeoutMs: 5000 });
+      if (inboxInfo.data?.redirectLogin) {
+        return { ok: false, sessionExpired: true };
+      }
+      const outboxInfo = await requestJson(`${baseUrl}/cgi-bin/smsoutboxinfo.cgi`, { session, timeoutMs: 5000 });
+      if (outboxInfo.data?.redirectLogin) {
+        return { ok: false, sessionExpired: true };
+      }
+      return {
+        ok: true,
+        inboxCount: Number(inboxInfo.data?.total_count || 0),
+        unreadCount: Number(inboxInfo.data?.unread_count || 0),
+        outboxCount: Number(outboxInfo.data?.total_count || 0),
+      };
+    });
   },
 
   async fetchAllFromBox(baseUrl, session, box) {
@@ -251,57 +279,69 @@ export const ufiAdapter = {
     const total = Number(infoRes.data?.total_count || 0);
     const unreadCount = Number(infoRes.data?.unread_count || 0);
     const items = [];
+    let failedCount = 0;
 
-    // Sequential fetch avoids overwhelming the embedded MDM9607 CGI server
+    // Sequential fetch with 1 retry per item so embedded MDM9607 never drops messages
     for (let index = 0; index < total; index++) {
-      try {
-        const r = await requestJson(`${baseUrl}/cgi-bin/${getEndpoint}`, {
-          method: 'POST',
-          session,
-          body: { index },
-          timeoutMs: 8000,
-        });
-        if (r && r.data && r.data.ident !== undefined && !r.data.redirectLogin) {
-          items.push({
-            id: String(r.data.ident),
-            ident: String(r.data.ident),
-            box,
-            direction: box === 'inbox' ? 'in' : 'out',
-            address: String(r.data.address || '').trim(),
-            content: String(r.data.content || ''),
-            timestamp: String(r.data.timestamp || ''),
-            unread: box === 'inbox' ? Number(r.data.unread || 0) === 1 : false,
-            index: Number(r.data.index ?? index),
+      let loaded = null;
+      for (let attempt = 0; attempt < 2 && !loaded; attempt++) {
+        try {
+          const r = await requestJson(`${baseUrl}/cgi-bin/${getEndpoint}`, {
+            method: 'POST',
+            session,
+            body: { index },
+            timeoutMs: 8000,
           });
+          if (r?.data?.redirectLogin) {
+            return { ok: false, sessionExpired: true, error: 'פג תוקף ההתחברות לנטסטיק' };
+          }
+          if (r && r.data && r.data.ident !== undefined) {
+            loaded = {
+              id: String(r.data.ident),
+              ident: String(r.data.ident),
+              box,
+              direction: box === 'inbox' ? 'in' : 'out',
+              address: String(r.data.address || '').trim(),
+              content: String(r.data.content || ''),
+              timestamp: String(r.data.timestamp || ''),
+              unread: box === 'inbox' ? Number(r.data.unread || 0) === 1 : false,
+              index: Number(r.data.index ?? index),
+            };
+          }
+        } catch {
+          // retry once
         }
-      } catch {
-        // skip transient single-item error
       }
+      if (loaded) items.push(loaded);
+      else failedCount++;
     }
 
-    return { ok: true, total, unreadCount, items };
+    return { ok: true, total, unreadCount, items, incomplete: failedCount > 0 };
   },
 
   async getAllSms(rawUrl, session) {
     const baseUrl = normalizeUrl(rawUrl);
-    const [inbox, outbox] = await Promise.all([
-      this.fetchAllFromBox(baseUrl, session, 'inbox'),
-      this.fetchAllFromBox(baseUrl, session, 'outbox'),
-    ]);
+    return enqueueDevice(baseUrl, async () => {
+      const inbox = await this.fetchAllFromBox(baseUrl, session, 'inbox');
+      if (inbox.sessionExpired) {
+        return { ok: false, sessionExpired: true, error: 'פג תוקף ההתחברות לנטסטיק' };
+      }
+      const outbox = await this.fetchAllFromBox(baseUrl, session, 'outbox');
+      if (outbox.sessionExpired) {
+        return { ok: false, sessionExpired: true, error: 'פג תוקף ההתחברות לנטסטיק' };
+      }
 
-    if (inbox.sessionExpired || outbox.sessionExpired) {
-      return { ok: false, sessionExpired: true, error: 'פג תוקף ההתחברות לנטסטיק' };
-    }
-
-    return {
-      ok: true,
-      inboxCount: inbox.total,
-      unreadCount: inbox.unreadCount,
-      outboxCount: outbox.total,
-      messages: [...inbox.items, ...outbox.items].sort((a, b) =>
-        (b.timestamp || '').localeCompare(a.timestamp || '')
-      ),
-    };
+      return {
+        ok: true,
+        inboxCount: inbox.total,
+        unreadCount: inbox.unreadCount,
+        outboxCount: outbox.total,
+        incomplete: Boolean(inbox.incomplete || outbox.incomplete),
+        messages: [...inbox.items, ...outbox.items].sort((a, b) =>
+          (b.timestamp || '').localeCompare(a.timestamp || '')
+        ),
+      };
+    });
   },
 
   async markSmsRead(rawUrl, session, ident) {

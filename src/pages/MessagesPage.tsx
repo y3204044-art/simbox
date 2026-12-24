@@ -213,8 +213,22 @@ export const MessagesPage: React.FC<Props> = ({
     }
   }, [selectedKey]);
 
+  const prevSelectedRef = useRef<string | null>(null);
+  const prevMsgCountRef = useRef<number>(0);
+
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (!activeThread) return;
+    const switchedThread = prevSelectedRef.current !== selectedKey;
+    const msgIncreased = activeThread.messages.length > prevMsgCountRef.current;
+
+    if (switchedThread) {
+      bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+    } else if (msgIncreased) {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+
+    prevSelectedRef.current = selectedKey;
+    prevMsgCountRef.current = activeThread.messages.length;
   }, [activeThread?.messages.length, selectedKey]);
 
   const seg = countSmsSegments(draft);

@@ -78,6 +78,16 @@ export const api = {
       `/api/device/status?url=${encodeURIComponent(url)}`
     ),
 
+  checkSmsCounts: (url: string) =>
+    apiFetch<{
+      ok: boolean;
+      sessionExpired?: boolean;
+      unsupported?: boolean;
+      inboxCount?: number;
+      unreadCount?: number;
+      outboxCount?: number;
+    }>(`/api/sms/check?url=${encodeURIComponent(url)}`),
+
   getAllSms: (url: string) =>
     apiFetch<{
       ok: boolean;

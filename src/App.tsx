@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   MessageSquare,
   Users,
@@ -61,6 +61,11 @@ export function App() {
   const [contactPrefillPhone, setContactPrefillPhone] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
+  const smsInFlightRef = useRef(false);
+  const statusInFlightRef = useRef(false);
+  const lastCountsRef = useRef<{ inbox: number; outbox: number; unread: number } | null>(null);
+  const lastFingerprintRef = useRef('');
+
   const notify = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
@@ -89,46 +94,103 @@ export function App() {
     await api.saveAppSettings(patch);
   };
 
-  const fetchSms = async (targetUrl: string) => {
-    setSmsLoading(true);
-    const res = await api.getAllSms(targetUrl);
-    setSmsLoading(false);
-    if (res.sessionExpired) {
-      notify('פג תוקף ההתחברות — יש להתחבר מחדש');
-      setDevice(null);
-      return;
-    }
-    if (res.ok) {
-      setMessages(res.messages);
-      setUnreadCount(res.unreadCount);
+  const fetchSms = async (targetUrl: string, { silent = false }: { silent?: boolean } = {}) => {
+    if (smsInFlightRef.current) return;
+    smsInFlightRef.current = true;
+    if (!silent) setSmsLoading(true);
+    try {
+      const res = await api.getAllSms(targetUrl);
+      if (res.sessionExpired) {
+        notify('פג תוקף ההתחברות — יש להתחבר מחדש');
+        setDevice(null);
+        return;
+      }
+      if (res.ok) {
+        const expectedTotal = (res.inboxCount || 0) + (res.outboxCount || 0);
+        // Protect against transient empty responses wiping existing conversations
+        if (expectedTotal > 0 && res.messages.length === 0) {
+          return;
+        }
+        lastCountsRef.current = {
+          inbox: res.inboxCount || 0,
+          outbox: res.outboxCount || 0,
+          unread: res.unreadCount || 0,
+        };
+        setUnreadCount(res.unreadCount || 0);
+        setMessages((prev) => {
+          let nextList = res.messages;
+          // If modem dropped a couple items transiently, merge with previous known messages
+          if (expectedTotal > res.messages.length && prev.length > 0) {
+            const byKey = new Map<string, SmsMessage>();
+            for (const m of prev) byKey.set(`${m.box}:${m.ident}`, m);
+            for (const m of res.messages) byKey.set(`${m.box}:${m.ident}`, m);
+            nextList = [...byKey.values()].sort((a, b) =>
+              (b.timestamp || '').localeCompare(a.timestamp || '')
+            );
+          }
+          const fp = nextList.map((m) => `${m.box}:${m.ident}:${m.unread ? 1 : 0}`).join('|');
+          if (fp === lastFingerprintRef.current) return prev;
+          lastFingerprintRef.current = fp;
+          return nextList;
+        });
+      }
+    } finally {
+      smsInFlightRef.current = false;
+      if (!silent) setSmsLoading(false);
     }
   };
 
-  const fetchStatus = async (targetUrl: string) => {
-    setStatusLoading(true);
-    const res = await api.getStatus(targetUrl);
-    setStatusLoading(false);
-    if (res.ok && res.summary) {
-      setStatus(res.summary);
+  const fetchStatus = async (targetUrl: string, { silent = false }: { silent?: boolean } = {}) => {
+    if (statusInFlightRef.current) return;
+    statusInFlightRef.current = true;
+    if (!silent) setStatusLoading(true);
+    try {
+      const res = await api.getStatus(targetUrl);
+      if (res.ok && res.summary) {
+        setStatus(res.summary);
+      }
+    } finally {
+      statusInFlightRef.current = false;
+      if (!silent) setStatusLoading(false);
     }
   };
 
   const handleConnected = (dev: DeviceInfo) => {
+    lastCountsRef.current = null;
+    lastFingerprintRef.current = '';
     setDevice(dev);
     setTab(dev.supportsSms ? 'messages' : 'settings');
     if (dev.family !== 'generic') {
-      fetchSms(dev.url);
-      fetchStatus(dev.url);
+      // Load SMS first, then status sequentially so we never race the tiny modem
+      fetchSms(dev.url).then(() => fetchStatus(dev.url));
     }
   };
 
-  // Gentle auto-refresh when connected
+  // Smart differential polling: ONLY checks tiny counts (2 fast GETs),
+  // and ONLY reloads full SMS list when a message was actually added/removed!
   useEffect(() => {
     if (!device || device.family === 'generic') return;
-    const id = setInterval(() => {
-      fetchStatus(device.url);
-      fetchSms(device.url);
-    }, Math.max(15, settings.autoRefreshSeconds) * 1000);
+    const intervalMs = Math.max(25, settings.autoRefreshSeconds) * 1000;
+    const id = setInterval(async () => {
+      if (smsInFlightRef.current || statusInFlightRef.current) return;
+      const check = await api.checkSmsCounts(device.url);
+      if (check.sessionExpired) {
+        notify('פג תוקף ההתחברות — יש להתחבר מחדש');
+        setDevice(null);
+        return;
+      }
+      if (check.ok && !check.unsupported) {
+        const prev = lastCountsRef.current;
+        const changed =
+          !prev ||
+          prev.inbox !== (check.inboxCount || 0) ||
+          prev.outbox !== (check.outboxCount || 0) ||
+          prev.unread !== (check.unreadCount || 0);
+        if (changed) {
+          await fetchSms(device.url, { silent: true });
+        }
+      }
+    }, intervalMs);
     return () => clearInterval(id);
   }, [device?.url, settings.autoRefreshSeconds]);
 
